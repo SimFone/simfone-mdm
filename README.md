@@ -25,19 +25,6 @@ Needs JDK 17+ and the Android SDK (platform 34).
 ./gradlew :app:assembleRelease :app:testDebugUnitTest
 ```
 
-Release secrets go in `~/.gradle/gradle.properties` (never commit them):
-
-```properties
-SIMFONE_KEYSTORE=/secure/simfone-release.jks
-SIMFONE_KEYSTORE_PASSWORD=...
-SIMFONE_KEY_ALIAS=simfone
-SIMFONE_KEY_PASSWORD=...
-SIMFONE_REQUEST_SIGNATURE=...      # must equal the server's hash.secret
-SIMFONE_LIBRARY_API_KEY=...        # must match the launcher / KyCall / dpadsms builds
-SIMFONE_MANIFEST_PUBKEY=...        # from tools/simfone_admin.py new-manifest-key
-SIMFONE_MANIFEST_URL=https://<second-provider>/simfone/manifest.json
-```
-
 Server: `BASE_URL` / `SECONDARY_BASE_URL` in `app/build.gradle` (https://mdm.carpathianmdm.com).
 
 > **Back up the signing keystore and the offline master key in 2+ places.**
