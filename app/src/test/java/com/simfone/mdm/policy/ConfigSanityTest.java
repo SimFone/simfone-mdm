@@ -1,59 +1,70 @@
+/*
+ * SimFone MDM
+ * Licensed under the Apache License, Version 2.0.
+ */
+
 package com.simfone.mdm.policy;
 
-import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
-import com.simfone.mdm.json.Application;
-import com.simfone.mdm.json.ApplicationSetting;
-import com.simfone.mdm.json.ServerConfig;
+import com.simfone.mdm.odoo.Rules;
 
 import org.junit.Test;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
+import java.util.Arrays;
 
 public class ConfigSanityTest {
-    private static final String SELF = "com.simfone.mdm";
-
-    private static ServerConfig cfg(String restrictions, String hidden, boolean relax) {
-        ServerConfig c = new ServerConfig();
-        c.setRestrictions(restrictions);
-        List<ApplicationSetting> s = new ArrayList<>();
-        if (hidden != null) s.add(setting("hidden_packages", hidden));
-        if (relax) s.add(setting("intentional_relax", "true"));
-        c.setApplicationSettings(s);
-        c.setApplications(Collections.singletonList(new Application()));
-        return c;
+    private static Rules rules(String... restrictions) {
+        Rules r = new Rules();
+        r.restrictions.addAll(Arrays.asList(restrictions));
+        return r;
     }
 
-    private static ApplicationSetting setting(String name, String value) {
-        ApplicationSetting a = new ApplicationSetting();
-        a.setPackageId(SELF);
-        a.setName(name);
-        a.setValue(value);
-        return a;
+    private static Rules hiding(Rules r, String... packages) {
+        r.hidden.addAll(Arrays.asList(packages));
+        return r;
     }
 
-    @Test public void firstConfigAccepted() {
-        assertNull(ConfigSanity.check(SELF, null, cfg("no_safe_boot", null, false)));
+    @Test
+    public void refusesAnEmptySet() {
+        assertEquals("empty_rules", ConfigSanity.check(rules("a", "b"), rules()));
+        assertEquals("empty_rules", ConfigSanity.check(null, rules()));
     }
 
-    @Test public void emptyConfigRejected() {
-        assertNotNull(ConfigSanity.check(SELF, null, new ServerConfig()));
-        assertNotNull(ConfigSanity.check(SELF, cfg("a,b", null, false), null));
+    @Test
+    public void refusesHalfTheRestrictionsGone() {
+        Rules now = rules("a", "b", "c", "d");
+        assertEquals("too_many_restrictions_removed", ConfigSanity.check(now, rules("a", "b")));
+        assertNull(ConfigSanity.check(now, rules("a", "b", "c")));
+        assertEquals("too_many_restrictions_removed", ConfigSanity.check(now, rules("w", "x", "y", "z")));
     }
 
-    @Test public void smallChangeAccepted() {
-        assertNull(ConfigSanity.check(SELF, cfg("a,b,c,d", null, false), cfg("a,b,c", null, false)));
+    @Test
+    public void refusesHalfTheAppsShown() {
+        Rules now = hiding(rules("a"), "p1", "p2", "p3");
+        assertEquals("too_many_apps_unlocked", ConfigSanity.check(now, hiding(rules("a"), "p1")));
+        assertNull(ConfigSanity.check(now, hiding(rules("a"), "p1", "p2")));
     }
 
-    @Test public void massRelaxRejected() {
-        assertNotNull(ConfigSanity.check(SELF, cfg("a,b,c,d", null, false), cfg("a", null, false)));
-        assertNotNull(ConfigSanity.check(SELF, cfg("a", "p1,p2,p3", false), cfg("a", "p1", false)));
+    @Test
+    public void suspendedInsteadOfHiddenIsStillLocked() {
+        Rules now = hiding(rules("a"), "p1", "p2");
+        Rules next = rules("a");
+        next.suspendedPackages.addAll(Arrays.asList("p1", "p2"));
+        assertNull(ConfigSanity.check(now, next));
     }
 
-    @Test public void massRelaxWithFlagAccepted() {
-        assertNull(ConfigSanity.check(SELF, cfg("a,b,c,d", null, false), cfg("", null, true)));
+    @Test
+    public void staffMayLoosen() {
+        Rules next = rules();
+        next.intentionalRelax = true;
+        assertNull(ConfigSanity.check(rules("a", "b"), next));
+    }
+
+    @Test
+    public void newPhoneTakesAnyNonEmptySet() {
+        assertNull(ConfigSanity.check(null, rules("a")));
+        assertNull(ConfigSanity.check(rules(), rules("a")));
     }
 }
