@@ -20,6 +20,7 @@ import android.telephony.TelephonyManager;
 import com.simfone.mdm.BuildConfig;
 import com.simfone.mdm.Mdm;
 import com.simfone.mdm.policy.AppInstaller;
+import com.simfone.mdm.policy.PolicyEnforcer;
 import com.simfone.mdm.security.PhoneKeys;
 import com.simfone.mdm.util.Hex;
 
@@ -32,6 +33,7 @@ import java.util.List;
 
 /** What the phone tells Odoo about itself: only the fields in docs/mdm-api.md. */
 final class DeviceStatus {
+    private static final int MAX_ABIS = 8;
     private static final int MAX_APPS = 1000;
     /** Leaves room for the rest of the status in the 256 KB of a request. */
     private static final int MAX_APPS_TEXT = 200 * 1024;
@@ -53,7 +55,7 @@ final class DeviceStatus {
         JSONObject o = Http.json("charging", battery != null && battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0,
                 "uptime_s", SystemClock.elapsedRealtime() / 1000,
                 "free_mb", mdm.context.getFilesDir().getUsableSpace() / (1024 * 1024),
-                "state", "managed",
+                "state", PolicyEnforcer.unlockedMs(mdm) > 0 ? "unlocked" : "managed",
                 "key_in_hardware", PhoneKeys.inHardware(mdm.state.slot()));
         common(o, mdm.context);
         JSONArray errors = new JSONArray();
@@ -72,6 +74,9 @@ final class DeviceStatus {
             o.put("android", cut(Build.VERSION.RELEASE, 20)).put("sdk", Build.VERSION.SDK_INT)
                     .put("build", cut(Build.DISPLAY, 100)).put("app_version", BuildConfig.VERSION_NAME)
                     .put("app_version_code", BuildConfig.VERSION_CODE);
+            JSONArray abis = new JSONArray();
+            for (String abi : Build.SUPPORTED_ABIS) if (abis.length() < MAX_ABIS) abis.put(cut(abi, 30));
+            o.put("abis", abis);
             String imei = imei(context);
             if (imei != null) o.put("imei", imei);
             String serial = serial();

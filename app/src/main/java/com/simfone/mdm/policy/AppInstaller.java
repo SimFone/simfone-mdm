@@ -95,7 +95,7 @@ public final class AppInstaller {
         return pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNATURES);
     }
 
-    /** SHA-256 of the certificate an installed app is signed with; null when absent or signed by several. */
+    /** SHA-256 of the certificate an installed app was first signed with; null when absent or signed by several. */
     @SuppressWarnings("deprecation")
     public static String installedCert(PackageManager pm, String pkg) {
         try {
@@ -108,8 +108,13 @@ public final class AppInstaller {
 
     @SuppressWarnings("deprecation")
     private static String cert(PackageInfo info) {
-        Signature[] signers = Build.VERSION.SDK_INT >= 28 && info.signingInfo != null
-                ? info.signingInfo.getApkContentsSigners() : info.signatures;
+        Signature[] signers = info.signatures;
+        if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
+            if (info.signingInfo.hasMultipleSigners()) return null;
+            // Oldest first: the one Android 7 sees too, also after a change of key
+            Signature[] history = info.signingInfo.getSigningCertificateHistory();
+            return history == null || history.length == 0 ? null : Hex.sha256(history[0].toByteArray());
+        }
         return signers == null || signers.length != 1 ? null : Hex.sha256(signers[0].toByteArray());
     }
 

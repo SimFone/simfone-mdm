@@ -144,6 +144,14 @@ public class SignedCommandTest {
                 () -> SignedCommand.check(good, commandKey(), PHONE, 0, nonces)).code);
     }
 
+    /** Made by mdm-installer's tools/mdm-keys with the test key and the longest validity it offers. */
+    @Test
+    public void longestCommandsFromTheKeyTool() throws Exception {
+        JSONObject made = Vectors.load("/key-tool-envelopes.json");
+        assertEquals("release", check(made.getJSONObject("release 30 days")).action);
+        assertEquals("update_mdm", check(made.getJSONObject("update 365 days")).action);
+    }
+
     @Test
     public void nonceWorksOnce() throws Exception {
         JSONObject good = sign(release());

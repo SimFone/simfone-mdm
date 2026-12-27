@@ -63,6 +63,17 @@ public class ConfigSanityTest {
     }
 
     @Test
+    public void resumingServiceMayGiveMuchBack() {
+        Rules now = hiding(rules("a", "b", "c", "d"), "p1", "p2");
+        now.suspended = true;
+        assertNull(ConfigSanity.check(now, rules("a")));
+        assertEquals("empty_rules", ConfigSanity.check(now, rules()));
+        Rules stillSuspended = rules("a");
+        stillSuspended.suspended = true;
+        assertEquals("too_many_restrictions_removed", ConfigSanity.check(now, stillSuspended));
+    }
+
+    @Test
     public void newPhoneTakesAnyNonEmptySet() {
         assertNull(ConfigSanity.check(null, rules("a")));
         assertNull(ConfigSanity.check(rules(), rules("a")));

@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
 public final class SignedCommand {
     static final int MAX_SIZE = 16 * 1024;
     private static final long DAY = 86400;
-    /** The key tool starts the validity an hour early, on top of the days asked for. */
+    /** The key tool starts the validity an hour early, on top of the days asked for; the contract allows for it. */
     private static final long SLACK = 3600;
     private static final long MAX_TIME = 1L << 40;
 

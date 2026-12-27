@@ -16,7 +16,11 @@ public final class Vectors {
     }
 
     public static JSONObject load() throws Exception {
-        try (InputStream in = Vectors.class.getResourceAsStream("/mdm-api-vectors.json")) {
+        return load("/mdm-api-vectors.json");
+    }
+
+    public static JSONObject load(String name) throws Exception {
+        try (InputStream in = Vectors.class.getResourceAsStream(name)) {
             return new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
         }
     }

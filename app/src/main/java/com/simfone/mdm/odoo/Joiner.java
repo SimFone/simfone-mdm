@@ -25,7 +25,8 @@ import java.util.regex.Pattern;
 public final class Joiner {
     /** The App Toolbox waits 60 seconds for the outcome. */
     private static final long GIVE_UP_MS = 45_000;
-    private static final long WAIT_MS = 3_000;
+    /** Before the second try; doubled each time: 5 tries at most. */
+    private static final long FIRST_WAIT_MS = 2_000;
     private static final Pattern NUMBER = Pattern.compile("[A-Za-z0-9 ._/-]{1,60}");
 
     private static volatile boolean joining;
@@ -99,7 +100,7 @@ public final class Joiner {
             return "phone_key";
         }
         long giveUp = android.os.SystemClock.elapsedRealtime() + GIVE_UP_MS;
-        while (true) {
+        for (long wait = FIRST_WAIT_MS; ; wait *= 2) {
             String error;
             try {
                 return accept(mdm, slot, server, mdm.api.join(server, body));
@@ -113,9 +114,9 @@ public final class Joiner {
                 MdmLog.write("join", e);
                 error = "network";
             }
-            if (android.os.SystemClock.elapsedRealtime() + WAIT_MS > giveUp) return error;
+            if (android.os.SystemClock.elapsedRealtime() + wait > giveUp) return error;
             try {
-                Thread.sleep(WAIT_MS);
+                Thread.sleep(wait);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return "interrupted";

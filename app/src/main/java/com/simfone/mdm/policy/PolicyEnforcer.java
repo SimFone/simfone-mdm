@@ -21,6 +21,7 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.UserManager;
 import android.provider.Settings;
+import android.telecom.TelecomManager;
 
 import com.simfone.mdm.Mdm;
 import com.simfone.mdm.odoo.Rules;
@@ -169,6 +170,15 @@ public final class PolicyEnforcer {
 
     // ------------------------------------------------------------------ fixed rules
 
+    /** Apps that are never hidden, suspended or removed: this one, and the dialer, so that calls keep working. */
+    static Set<String> untouchable(Mdm mdm) {
+        Set<String> out = new LinkedHashSet<>(Collections.singleton(mdm.context.getPackageName()));
+        TelecomManager telecom = mdm.context.getSystemService(TelecomManager.class);
+        String dialer = telecom == null ? null : telecom.getDefaultDialerPackage();
+        if (dialer != null) out.add(dialer);
+        return out;
+    }
+
     private static void protectSelf(Mdm mdm) {
         String self = mdm.context.getPackageName();
         attempt("protect self", () -> mdm.dpm.setUninstallBlocked(mdm.admin, self, true));
@@ -243,7 +253,10 @@ public final class PolicyEnforcer {
             PackageInfo info = a.remove ? AppRemover.installed(pm, a.packageName) : null;
             if (info != null && AppRemover.isPreinstalled(info)) hidden.add(a.packageName);
         }
-        hidden.remove(self);
+        Set<String> untouchable = untouchable(mdm);
+        for (String pkg : untouchable) {
+            if (hidden.remove(pkg)) problems.add(new Rules.Problem("hidden:" + pkg, "refused"));
+        }
         Set<String> nowHidden = new LinkedHashSet<>();
         for (String pkg : hidden) {
             if (AppRemover.installed(pm, pkg) == null) continue;  // done when it appears, see CheckIn
@@ -262,7 +275,9 @@ public final class PolicyEnforcer {
         Set<String> suspended = new LinkedHashSet<>(rules.suspendedPackages);
         if (rules.lockSettings && unlockedMs(mdm) == 0) suspended.addAll(settingsApps(pm));
         suspended.removeAll(hidden);
-        suspended.remove(self);
+        for (String pkg : untouchable) {
+            if (suspended.remove(pkg)) problems.add(new Rules.Problem("suspended:" + pkg, "refused"));
+        }
         suspend(mdm, ledger, suspended, problems);
 
         Set<String> blocked = new LinkedHashSet<>(rules.protectedPackages);
@@ -363,10 +378,14 @@ public final class PolicyEnforcer {
         restrictions.addAll(ledger.get(PolicyLedger.RESTRICTIONS));
         ledger.add(PolicyLedger.RESTRICTIONS, FIXED);
         addRestrictions(mdm, restrictions, new ArrayList<>());
+        Set<String> untouchable = untouchable(mdm);
         for (String pkg : ledger.get(PolicyLedger.HIDDEN)) {
+            if (untouchable.contains(pkg)) continue;
             attempt("hide " + pkg, () -> mdm.dpm.setApplicationHidden(mdm.admin, pkg, true));
         }
-        String[] suspended = ledger.get(PolicyLedger.SUSPENDED).toArray(new String[0]);
+        Set<String> toSuspend = new LinkedHashSet<>(ledger.get(PolicyLedger.SUSPENDED));
+        toSuspend.removeAll(untouchable);
+        String[] suspended = toSuspend.toArray(new String[0]);
         if (suspended.length > 0) {
             attempt("suspend", () -> mdm.dpm.setPackagesSuspended(mdm.admin, suspended, true));
         }

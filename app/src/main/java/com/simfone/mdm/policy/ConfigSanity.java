@@ -14,7 +14,7 @@ import java.util.Set;
  * Refuses a rule set that would leave the phone open by mistake; it then keeps the rules it has.
  *
  * Refused: a set with nothing in it, and one that drops at least half of the restrictions or of the hidden and
- * suspended apps at once. {@code intentional_relax}, set by staff in Odoo, allows both. It never touches the
+ * suspended apps at once, except when service is resumed after a suspension. {@code intentional_relax}, set by staff in Odoo, allows both. It never touches the
  * fixed rules in {@link PolicyEnforcer}.
  */
 public final class ConfigSanity {
@@ -29,6 +29,8 @@ public final class ConfigSanity {
         if (next.intentionalRelax) return null;
         if (next.restrictions.isEmpty() && next.apps.isEmpty() && locked(next).isEmpty()) return "empty_rules";
         if (current == null) return null;
+        // Resuming a suspended phone gives many apps back at once, and is meant to
+        if (current.suspended && !next.suspended) return null;
         if (droppedMost(current.restrictions, next.restrictions)) return "too_many_restrictions_removed";
         if (droppedMost(locked(current), locked(next))) return "too_many_apps_unlocked";
         return null;
