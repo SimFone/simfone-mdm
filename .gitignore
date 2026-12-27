@@ -8,3 +8,5 @@
 .externalNativeBuild
 example/
 app/release
+__pycache__/
+*.jks

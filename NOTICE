@@ -12,6 +12,11 @@ Project website: https://h-mdm.com
 -------------------------------------------------------------------------
 SimFone MDM is a modified version of Headwind MDM (hmdm-android).
 Modifications (c) 2026 SimFone: headless Device Owner agent, policy ledger,
-release/park without factory reset, fail-closed policy handling, D-pad hidden
-settings. Agent pieces ported from the Pure-speech-hmdm-android fork.
+release without factory reset, fail-closed policy handling. Since version 2.0.0
+the Headwind server connection, MQTT client, kiosk mode, enrolment, remote
+commands and client library are removed and replaced by a connection to Odoo.
+Agent pieces ported from the Pure-speech-hmdm-android fork.
 -------------------------------------------------------------------------
+
+The app contains the public root certificates ISRG Root X1 and ISRG Root X2 of
+the Internet Security Research Group (https://letsencrypt.org/certificates/).
