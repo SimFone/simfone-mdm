@@ -35,9 +35,12 @@ public final class CertificateTest extends Instrumentation {
 
     @Override
     public void onStart() {
-        expect("https://valid-isrgrootx1.letsencrypt.org/", "accepted");
-        expect("https://valid-isrgrootx2.letsencrypt.org/", "accepted");
-        expect("https://expired-isrgrootx1.letsencrypt.org/", "certificate refused");
+        expect("https://valid.x1.test-certs.letsencrypt.org/", "accepted");
+        expect("https://valid.x2.test-certs.letsencrypt.org/", "accepted");
+        // Let's Encrypt's newer roots, vouched for by X1 and X2
+        expect("https://valid.ye.test-certs.letsencrypt.org/", "accepted");
+        expect("https://valid.yr.test-certs.letsencrypt.org/", "accepted");
+        expect("https://expired.x1.test-certs.letsencrypt.org/", "certificate refused");
         expect("https://www.google.com/", "certificate refused");
         expect("https://self-signed.badssl.com/", "certificate refused");
         expect("https://wrong.host.badssl.com/", "certificate refused");

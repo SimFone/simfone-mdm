@@ -73,6 +73,12 @@ public final class ReleaseManager {
     /** The ledger first, then a sweep of the phone for anything it missed. */
     private static void reverseAll(Mdm mdm) {
         PolicyLedger ledger = PolicyLedger.get(mdm.context);
+        // First: while installing is forbidden, Android doesn't bring back preinstalled apps either
+        Set<String> restrictions = new HashSet<>(ledger.get(PolicyLedger.RESTRICTIONS));
+        quietly(() -> restrictions.addAll(mdm.dpm.getUserRestrictions(mdm.admin).keySet()));
+        for (String r : restrictions) {
+            PolicyEnforcer.attempt("clear " + r, () -> mdm.dpm.clearUserRestriction(mdm.admin, r));
+        }
         List<PackageInfo> all = packages(mdm.context.getPackageManager());
         Set<String> names = new HashSet<>();
         for (PackageInfo p : all) names.add(p.packageName);
@@ -90,11 +96,6 @@ public final class ReleaseManager {
         }
         for (String pkg : ledger.get(PolicyLedger.APP_SETTINGS)) {
             quietly(() -> mdm.dpm.setApplicationRestrictions(mdm.admin, pkg, new Bundle()));
-        }
-        Set<String> restrictions = new HashSet<>(ledger.get(PolicyLedger.RESTRICTIONS));
-        quietly(() -> restrictions.addAll(mdm.dpm.getUserRestrictions(mdm.admin).keySet()));
-        for (String r : restrictions) {
-            PolicyEnforcer.attempt("clear " + r, () -> mdm.dpm.clearUserRestriction(mdm.admin, r));
         }
         quietly(() -> mdm.dpm.setSystemUpdatePolicy(mdm.admin, null));
         quietly(() -> mdm.dpm.setStatusBarDisabled(mdm.admin, false));
@@ -133,7 +134,10 @@ public final class ReleaseManager {
         if (p.applicationInfo == null) return;
         int flags = p.applicationInfo.flags;
         if ((flags & ApplicationInfo.FLAG_SYSTEM) != 0 && (flags & ApplicationInfo.FLAG_INSTALLED) == 0) {
-            quietly(() -> mdm.dpm.enableSystemApp(mdm.admin, p.packageName));
+            quietly(() -> {
+                mdm.dpm.enableSystemApp(mdm.admin, p.packageName);
+                MdmLog.write("restored " + p.packageName);
+            });
         }
     }
 
