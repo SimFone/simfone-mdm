@@ -1,17 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  SimFone MDM network security config.
-  ISRG Root X1 (Let's Encrypt) is bundled because Android 7.0 does not trust it
-  (7.1.1+ does). GlobalSign R46 is bundled as in upstream Headwind.
-  User CAs stay trusted so certificates installed by the MDM (CertInstaller) work.
--->
+<!-- Trust ISRG Root X1 and X2 (Let's Encrypt) only: no system or user certificates, no plain HTTP.
+     It is the base rule, not one for simfone.org, so that a signed "server" command can move the phone to
+     another Let's Encrypt host. The app never contacts any host but the configured server.
+     checkReleaseConfig in app/build.gradle fails a release build when this is loosened. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
-            <certificates src="system"/>
-            <certificates src="user"/>
-            <certificates src="@raw/isrg_root_x1"/>
-            <certificates src="@raw/globalsign_r46"/>
+            <certificates src="@raw/isrg_root_x1" />
+            <certificates src="@raw/isrg_root_x2" />
         </trust-anchors>
     </base-config>
 </network-security-config>

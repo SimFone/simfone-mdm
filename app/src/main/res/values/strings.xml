@@ -1,79 +1,57 @@
-<!--
-  ~ Headwind MDM: Open Source Android MDM Software
-  ~ https://h-mdm.com
-  ~
-  ~ Copyright (C) 2019 Headwind Solutions LLC (http://h-sms.com)
-  ~
-  ~ Licensed under the Apache License, Version 2.0 (the "License");
-  ~ you may not use this file except in compliance with the License.
-  ~ You may obtain a copy of the License at
-  ~
-  ~      http://www.apache.org/licenses/LICENSE-2.0
-  ~
-  ~ Unless required by applicable law or agreed to in writing, software
-  ~ distributed under the License is distributed on an "AS IS" BASIS,
-  ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-  ~ See the License for the specific language governing permissions and
-  ~ limitations under the License.
-  -->
-
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">SimFone MDM</string>
-    <string name="vendor" translatable="false">h-mdm.com</string>
-    <string name="location_service_text">Device location is monitored</string>
-    <string name="mqtt_service_text">Push notifications are active</string>
 
-    <string-array name="certificates" translatable="false">
-        <!-- If you want to install custom SSL certificates, place them in assets folder
-             in the PEM format and list the file names here in the <item> tag. -->
-        <!--
-        <item>custom_ca.cer</item>
-        -->
-        <item>isrg_root_x1.pem</item>
-        <item>globalsign_r46.pem</item>
-    </string-array>
-
-    <!-- SimFone -->
-    <string name="setup_icon_label">SimFone Setup</string>
+    <!-- Notices -->
+    <string name="work_running">Updating this phone…</string>
+    <string name="joining">Joining SimFone…</string>
+    <string name="location_title">Phone location</string>
+    <string name="location_running">Your administrator asked where this phone is. Looking…</string>
+    <string name="location_sent">This phone\'s location was sent to your administrator.</string>
+    <string name="location_not_found">Your administrator asked where this phone is, but it wasn\'t found.</string>
     <string name="released_title">SimFone MDM removed</string>
-    <string name="released_text">This phone is no longer managed. Tap to uninstall SimFone MDM.</string>
-    <string name="settings_title">SimFone MDM</string>
-    <string name="settings_enter_pin">Enter the admin PIN, then select OK.</string>
-    <string name="settings_no_pin">No admin PIN is available on this phone. Use an offline code.</string>
-    <string name="settings_wrong_pin">Wrong PIN.</string>
-    <string name="settings_ok">OK</string>
-    <string name="settings_use_code">Use offline code</string>
-    <string name="settings_close">Close</string>
-    <string name="settings_back">Back</string>
-    <string name="settings_status">Status</string>
-    <string name="settings_sync_now">Sync now</string>
-    <string name="settings_sync_started">Sync started.</string>
-    <string name="settings_server">Server / Device ID</string>
-    <string name="settings_server_hint">Server URL (https://host). Select Save, or set the device ID from this field.</string>
-    <string name="settings_save_server">Save server URL</string>
-    <string name="settings_bad_url">The URL must start with https:// or http://</string>
-    <string name="settings_saved">Saved.</string>
-    <string name="settings_device_id">Set device ID</string>
-    <string name="settings_reenroll">Re-enroll now</string>
-    <string name="settings_wifi">Wi-Fi</string>
-    <string name="settings_android">Android Settings</string>
-    <string name="settings_check_update">Check for MDM update</string>
-    <string name="settings_update_failed">Update check failed: %1$s</string>
-    <string name="settings_confirm_remove">This phone was never enrolled. Remove SimFone MDM as device owner? No apps or data are deleted. You will then be asked to uninstall it.</string>
-    <string name="settings_remove_now">Remove SimFone MDM now</string>
-    <string name="settings_send_logs">Send logs</string>
-    <string name="settings_logs_sent">Logs queued for upload.</string>
-    <string name="settings_temp_unlock">Temporary admin unlock (15 min)</string>
-    <string name="settings_relock_now">Re-lock now</string>
-    <string name="settings_check_manifest">Check fallback manifest</string>
-    <string name="settings_park">Park (keep owner, stop managing)</string>
-    <string name="settings_release">Release phone (remove MDM)</string>
-    <string name="settings_reactivate">Reactivate</string>
-    <string name="settings_reactivate_now">Reactivate now</string>
-    <string name="settings_working">Working…</string>
-    <string name="settings_code_title">Offline code</string>
-    <string name="settings_code_prompt">Device: %1$s\nAction: %2$s\nChallenge: %3$s\n\nEnter the 10-digit response from the admin tool.</string>
-    <string name="settings_wrong_code">Wrong code (%1$d failed attempts).</string>
-    <string name="settings_locked_out">Too many wrong codes. Try again in %1$d min.</string>
-    <string name="settings_no_key">No offline release key is installed on this phone, so this action is not available.</string>
+    <string name="released_text">This phone is no longer managed. Select to uninstall SimFone MDM.</string>
+
+    <!-- Status screen -->
+    <string name="status_number">Phone: %1$s</string>
+    <string name="status_not_joined">Not joined to SimFone.</string>
+    <string name="status_not_owner">This phone is not managed.</string>
+    <string name="status_suspended">Service is suspended.</string>
+    <string name="status_never">Last check-in: never</string>
+    <string name="status_last">Last check-in: %1$s</string>
+    <string name="status_syncing">Checking in…</string>
+    <string name="status_no_network">No network. The rules stay in force.</string>
+    <string name="status_unknown_phone">This phone is not known to the server.</string>
+    <string name="status_error">The last check-in failed (%1$s).</string>
+    <string name="status_join_error">Joining failed (%1$s).</string>
+    <string name="status_unlocked">Unlocked for %1$d more min.</string>
+    <string name="status_no_problems">No problems.</string>
+    <plurals name="status_problems">
+        <item quantity="one">%1$d problem:</item>
+        <item quantity="other">%1$d problems:</item>
+    </plurals>
+    <string name="status_problem">%1$s: %2$s</string>
+    <string name="status_version">Version %1$s</string>
+
+    <string name="action_sync">Sync now</string>
+    <string name="action_unlock">Unlock for 15 min</string>
+    <string name="action_relock">Lock again</string>
+    <string name="action_release">Remove SimFone MDM</string>
+    <string name="action_ok">OK</string>
+    <string name="action_cancel">Cancel</string>
+
+    <!-- Offline codes -->
+    <string name="code_hint">10-digit code</string>
+    <string name="code_unlock">Read this number to your administrator and enter the code you get back.\n\nUnlock number: %1$s</string>
+    <string name="code_release">Read this number to your administrator and enter the code you get back. It removes SimFone MDM and all its rules.\n\nRemove number: %1$s</string>
+    <string name="code_wrong">Wrong code.</string>
+    <string name="code_wait">Too many wrong codes. Try again in %1$d min. Keep the phone on: the wait stops while it is off.</string>
+    <string name="confirm_release">Remove SimFone MDM? The rules end and this phone is no longer managed. Your apps and data stay.</string>
+    <string name="working">Working…</string>
+
+    <!-- Soft keys: 8 characters at most -->
+    <string name="soft_sync">Sync</string>
+    <string name="soft_ok">OK</string>
+    <string name="soft_back">Back</string>
+    <string name="soft_cancel">Cancel</string>
 </resources>

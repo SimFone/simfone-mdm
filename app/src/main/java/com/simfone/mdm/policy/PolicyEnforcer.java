@@ -6,493 +6,383 @@
 
 package com.simfone.mdm.policy;
 
+import android.Manifest;
 import android.app.admin.DevicePolicyManager;
-import android.content.ComponentName;
+import android.app.admin.SystemUpdatePolicy;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
 import android.content.Context;
-import android.content.SharedPreferences;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.location.LocationManager;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.UserManager;
-import android.text.TextUtils;
-import android.util.Log;
+import android.provider.Settings;
 
-import androidx.work.ExistingWorkPolicy;
-import androidx.work.OneTimeWorkRequest;
-import androidx.work.WorkManager;
-import androidx.work.Worker;
-import androidx.work.WorkerParameters;
+import com.simfone.mdm.Mdm;
+import com.simfone.mdm.odoo.Rules;
+import com.simfone.mdm.receiver.TickReceiver;
+import com.simfone.mdm.util.MdmLog;
+import com.simfone.mdm.util.Prefs;
 
-import com.simfone.mdm.Const;
-import com.simfone.mdm.helper.SettingsHelper;
-import com.simfone.mdm.json.ServerConfig;
-import com.simfone.mdm.service.SmsFilterManager;
-import com.simfone.mdm.util.LegacyUtils;
-import com.simfone.mdm.util.RemoteLogger;
-
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
+import java.util.function.IntSupplier;
 
 /**
- * Applies the policy part of the (cached or fresh) configuration through DevicePolicyManager.
+ * Applies the rules through Android's DevicePolicyManager. Works offline from the last accepted rules, and can
+ * be repeated at any time.
  *
- * Fail-closed rules (plan section 11):
- *  - Works fully offline from the last-good cached config. Called on boot, after an app update,
- *    after every config sync and by the relock watchdog.
- *  - A policy is only reversed when it disappears from a config that passed {@link ConfigSanity}
- *    (i.e. an explicit server change), or by {@link ReleaseManager}. Never on errors.
- *  - When there is no cached config, nothing is relaxed: the ledger is simply re-applied.
- *
- * Package lists come from the application settings of com.simfone.mdm in the Headwind panel:
- *   hidden_packages     CSV  setApplicationHidden (gone from every launcher)
- *   suspended_packages  CSV  setPackagesSuspended (visible but greyed out, data kept)
- *   locked_packages     CSV  both of the above (upstream Headwind compatibility)
- *   unlocked_packages   CSV  explicitly never hidden/suspended (wins over the lists above)
- *   protected_packages  CSV  setUninstallBlocked (launcher, KyCall, dpadsms...)
- *   auto_time_required  bool setAutoTimeRequired (default true; offline codes depend on the clock)
- * User restrictions come from the configuration "Restrictions" field.
+ * Nothing is loosened on an error. A rule is reversed only when it is missing from a newer set that
+ * {@link ConfigSanity} accepted, or by {@link ReleaseManager}. Without readable rules the ledger is re-applied.
  */
-public class PolicyEnforcer {
-    private static final String TAG = Const.LOG_TAG;
+public final class PolicyEnforcer {
+    /** Fixed: applied whatever Odoo sends, also during a temporary unlock. */
+    static final Set<String> FIXED = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
+            UserManager.DISALLOW_SAFE_BOOT, UserManager.DISALLOW_FACTORY_RESET)));
 
-    /** Restrictions that are always applied as long as SimFone controls the device. */
-    private static final Set<String> BASELINE_RESTRICTIONS =
-            Collections.unmodifiableSet(new HashSet<>(Collections.singletonList(UserManager.DISALLOW_SAFE_BOOT)));
-
-    /** Restrictions that block SimFone's own install/uninstall work. */
-    private static final Set<String> INSTALL_RESTRICTIONS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+    /** These also stop our own installs and removals, so they are lifted around them. */
+    private static final Set<String> INSTALL = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             UserManager.DISALLOW_INSTALL_APPS, UserManager.DISALLOW_UNINSTALL_APPS)));
 
-    private static final String STATE_PREFS = "simfone_policy_state";
-    private static final String KEY_INSTALL_WINDOW_UNTIL = "install_window_until";
-    private static final String KEY_TEMP_UNLOCK_UNTIL = "temp_unlock_until";
-    private static final long INSTALL_WINDOW_MS = TimeUnit.MINUTES.toMillis(20);
-    private static final String RELOCK_WORK = "simfone_relock";
+    private static final String UNLOCKED_UNTIL = "unlocked_until";
+    private static final long UNLOCK_MS = 15 * 60_000;
+    private static final int INSTALL_WINDOW_S = 20 * 60;
 
-    public static final String SETTING_HIDDEN = "hidden_packages";
-    public static final String SETTING_SUSPENDED = "suspended_packages";
-    public static final String SETTING_LOCKED = "locked_packages";
-    public static final String SETTING_UNLOCKED = "unlocked_packages";
-    public static final String SETTING_PROTECTED = "protected_packages";
-    public static final String SETTING_AUTO_TIME = "auto_time_required";
-    public static final String SETTING_SETUP_ICON = "settings_icon";
+    /** In memory on purpose: if the process dies during an install, the next start locks again. */
+    private static int installWindows;
 
-    private static final Object lock = new Object();
-
-    // ---------------------------------------------------------------------------------------
-    // Entry points
-    // ---------------------------------------------------------------------------------------
-
-    /**
-     * Re-applies the full policy set from the cached last-good config. No network needed.
-     * Safe to call any time; idempotent.
-     */
-    public static void applyCached(Context context) {
-        if (ReleaseManager.isParkedOrReleased(context)) {
-            return;
-        }
-        ServerConfig config = SettingsHelper.getInstance(context).getConfig();
-        apply(context, config, false);
+    private PolicyEnforcer() {
     }
 
-    /**
-     * Applies a config that was just received and accepted.
-     * @param keepInstallWindow true while silent installs started by this sync are still pending
-     */
-    public static void apply(Context context, ServerConfig config, boolean keepInstallWindow) {
-        if (!isDeviceOwner(context) || ReleaseManager.isParkedOrReleased(context)) {
-            return;
-        }
-        synchronized (lock) {
-            PolicyLedger ledger = PolicyLedger.get(context);
-            if (config == null) {
-                // No config cached (not enrolled yet, or storage lost): re-assert whatever we recorded.
-                reassertLedger(context, ledger);
-                return;
-            }
-            applyRestrictions(context, ledger, config, keepInstallWindow);
-            applyPackages(context, ledger);
-            applyAutoTime(context, ledger);
-            applySetupIcon(context);
-            ApnPolicy.apply(context, ledger);
-            try {
-                SmsFilterManager.getInstance(context).pushIfNeeded();
-            } catch (Exception e) {
-                Log.w(TAG, "SMS filter push failed", e);
-            }
+    // ------------------------------------------------------------------ entry points
+
+    /** Applies {@code rules} and keeps the list of what didn't work for the status report. */
+    public static synchronized void apply(Mdm mdm, Rules rules) {
+        if (!mdm.isOwner() || mdm.state.isReleased()) return;
+        PolicyLedger ledger = PolicyLedger.get(mdm.context);
+        List<Rules.Problem> problems = new ArrayList<>(rules.refused);
+        protectSelf(mdm);
+        applyRestrictions(mdm, ledger, rules.restrictions, problems);
+        applyPackages(mdm, ledger, rules, problems);
+        applySettings(mdm, rules, problems);
+        Map<String, Map<String, String>> settings =
+                SmsFilterManager.resolve(rules.appSettings, mdm.context.getPackageName(), problems);
+        AppRestrictionUpdater.apply(mdm, ledger, settings, rules.appSettings.keySet(), problems);
+        applySwitches(mdm, rules);
+        mdm.state.setRuleProblems(problems);
+    }
+
+    /** Puts everything back as it should be: at boot, after an update, after a crash, when a window ends. */
+    public static synchronized void applyCached(Mdm mdm) {
+        if (!mdm.isManaging()) return;
+        Rules rules = mdm.state.rules();
+        if (rules != null) {
+            apply(mdm, rules);
+        } else {
+            reassertLedger(mdm);
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Install window: lift ONLY no_install_apps / no_uninstall_apps for our own operation
-    // ---------------------------------------------------------------------------------------
+    /** The cheap part, at every check-in: restrictions that are missing, and the on/off switches. */
+    public static synchronized void refresh(Mdm mdm) {
+        if (!mdm.isManaging()) return;
+        addRestrictions(mdm, PolicyLedger.get(mdm.context).get(PolicyLedger.RESTRICTIONS), new ArrayList<>());
+        Rules rules = mdm.state.rules();
+        if (rules != null) applySwitches(mdm, rules);
+    }
 
-    /** Lifts the install/uninstall restrictions (only those) for SimFone's own work. */
-    public static void beginInstallWindow(Context context) {
-        if (!isDeviceOwner(context)) return;
-        synchronized (lock) {
-            state(context).edit().putLong(KEY_INSTALL_WINDOW_UNTIL,
-                    System.currentTimeMillis() + INSTALL_WINDOW_MS).commit();
-            DevicePolicyManager dpm = dpm(context);
-            ComponentName admin = LegacyUtils.getAdminComponentName(context);
-            for (String r : INSTALL_RESTRICTIONS) {
-                try {
-                    dpm.clearUserRestriction(admin, r);
-                } catch (Exception e) {
-                    Log.w(TAG, "clearUserRestriction " + r, e);
-                }
-            }
+    /** True when this app has ever set a rule here: also on a phone updated from 1.x that hasn't joined Odoo yet. */
+    public static boolean hasApplied(Context context) {
+        return !PolicyLedger.get(context).get(PolicyLedger.RESTRICTIONS).isEmpty();
+    }
+
+    /** What the ledger says is in force, for comparing new rules when the last ones can't be read. */
+    public static Rules fromLedger(Mdm mdm) {
+        PolicyLedger ledger = PolicyLedger.get(mdm.context);
+        Rules r = new Rules();
+        r.restrictions.addAll(ledger.get(PolicyLedger.RESTRICTIONS));
+        r.restrictions.removeAll(FIXED);
+        r.hidden.addAll(ledger.get(PolicyLedger.HIDDEN));
+        r.suspendedPackages.addAll(ledger.get(PolicyLedger.SUSPENDED));
+        return r;
+    }
+
+    // ------------------------------------------------------------------ install window
+
+    static int whileInstallsAllowed(Mdm mdm, IntSupplier work) {
+        synchronized (PolicyEnforcer.class) {
+            installWindows++;
+            for (String r : INSTALL) clearRestriction(mdm, r);
         }
-        // Watchdog: if the process dies mid-install, re-lock anyway
+        // In case this process dies meanwhile
+        TickReceiver.relockIn(mdm.context, INSTALL_WINDOW_S);
         try {
-            WorkManager.getInstance(context).enqueueUniqueWork(RELOCK_WORK, ExistingWorkPolicy.REPLACE,
-                    new OneTimeWorkRequest.Builder(RelockWorker.class)
-                            .setInitialDelay(INSTALL_WINDOW_MS + 60_000, TimeUnit.MILLISECONDS).build());
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to schedule relock watchdog", e);
-        }
-    }
-
-    /** Re-applies the install/uninstall restrictions if the config asks for them. */
-    public static void endInstallWindow(Context context) {
-        state(context).edit().remove(KEY_INSTALL_WINDOW_UNTIL).commit();
-        applyCached(context);
-    }
-
-    /** Runs a single install/uninstall with the install restrictions lifted, then re-locks. */
-    public static void withInstallAllowed(Context context, Runnable operation) {
-        beginInstallWindow(context);
-        try {
-            operation.run();
+            return work.getAsInt();
         } finally {
-            endInstallWindow(context);
-        }
-    }
-
-    private static boolean installWindowOpen(Context context) {
-        return System.currentTimeMillis() < state(context).getLong(KEY_INSTALL_WINDOW_UNTIL, 0);
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Temporary admin unlock (hidden settings, PIN or signed code)
-    // ---------------------------------------------------------------------------------------
-
-    /** Lifts all user restrictions for the given time. Boot and the watchdog re-lock afterwards. */
-    public static void beginTemporaryUnlock(Context context, long durationMs) {
-        if (!isDeviceOwner(context)) return;
-        RemoteLogger.log(context, Const.LOG_WARN, "Temporary admin unlock for " + (durationMs / 60000) + " min");
-        synchronized (lock) {
-            state(context).edit().putLong(KEY_TEMP_UNLOCK_UNTIL, System.currentTimeMillis() + durationMs).commit();
-            DevicePolicyManager dpm = dpm(context);
-            ComponentName admin = LegacyUtils.getAdminComponentName(context);
-            for (String r : PolicyLedger.get(context).getSet(PolicyLedger.RESTRICTIONS)) {
-                try {
-                    dpm.clearUserRestriction(admin, r);
-                } catch (Exception e) {
-                    Log.w(TAG, "clearUserRestriction " + r, e);
-                }
-            }
-        }
-        try {
-            WorkManager.getInstance(context).enqueueUniqueWork(RELOCK_WORK + "_temp", ExistingWorkPolicy.REPLACE,
-                    new OneTimeWorkRequest.Builder(RelockWorker.class)
-                            .setInitialDelay(durationMs + 30_000, TimeUnit.MILLISECONDS).build());
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to schedule relock watchdog", e);
-        }
-    }
-
-    public static void endTemporaryUnlock(Context context) {
-        state(context).edit().remove(KEY_TEMP_UNLOCK_UNTIL).commit();
-        applyCached(context);
-    }
-
-    public static long temporaryUnlockRemainingMs(Context context) {
-        long until = state(context).getLong(KEY_TEMP_UNLOCK_UNTIL, 0);
-        return Math.max(0, until - System.currentTimeMillis());
-    }
-
-    /** Called on boot: a reboot always ends temporary unlocks and install windows. */
-    public static void resetTransientWindows(Context context) {
-        state(context).edit().remove(KEY_TEMP_UNLOCK_UNTIL).remove(KEY_INSTALL_WINDOW_UNTIL).commit();
-    }
-
-    public static class RelockWorker extends Worker {
-        public RelockWorker(Context context, WorkerParameters params) {
-            super(context, params);
-        }
-
-        @Override
-        public Result doWork() {
-            applyCached(getApplicationContext());
-            return Result.success();
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Restrictions
-    // ---------------------------------------------------------------------------------------
-
-    private static void applyRestrictions(Context context, PolicyLedger ledger, ServerConfig config,
-                                          boolean keepInstallWindow) {
-        if (temporaryUnlockRemainingMs(context) > 0) {
-            Log.i(TAG, "Temporary unlock active, restrictions not re-applied");
-            return;
-        }
-        Set<String> desired = new LinkedHashSet<>(BASELINE_RESTRICTIONS);
-        desired.addAll(csv(config.getRestrictions()));
-        boolean skipInstall = keepInstallWindow || installWindowOpen(context);
-
-        DevicePolicyManager dpm = dpm(context);
-        ComponentName admin = LegacyUtils.getAdminComponentName(context);
-        for (String r : desired) {
-            if (skipInstall && INSTALL_RESTRICTIONS.contains(r)) {
-                ledger.add(PolicyLedger.RESTRICTIONS, r);  // recorded, applied when the window closes
-                continue;
-            }
-            try {
-                dpm.addUserRestriction(admin, r);
-                ledger.add(PolicyLedger.RESTRICTIONS, r);
-            } catch (Exception e) {
-                Log.w(TAG, "addUserRestriction " + r + " failed: " + e.getMessage());
-            }
-        }
-        for (String r : ledger.getSet(PolicyLedger.RESTRICTIONS)) {
-            if (!desired.contains(r)) {
-                try {
-                    dpm.clearUserRestriction(admin, r);
-                    ledger.remove(PolicyLedger.RESTRICTIONS, r);
-                    RemoteLogger.log(context, Const.LOG_INFO, "Restriction removed by config: " + r);
-                } catch (Exception e) {
-                    Log.w(TAG, "clearUserRestriction " + r + " failed: " + e.getMessage());
-                }
+            synchronized (PolicyEnforcer.class) {
+                installWindows--;
+                addRestrictions(mdm, PolicyLedger.get(mdm.context).get(PolicyLedger.RESTRICTIONS), new ArrayList<>());
             }
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Packages: hidden / suspended / uninstall-blocked
-    // ---------------------------------------------------------------------------------------
+    // ------------------------------------------------------------------ temporary unlock (offline code)
 
-    private static void applyPackages(Context context, PolicyLedger ledger) {
-        SettingsHelper settings = SettingsHelper.getInstance(context);
-        String self = context.getPackageName();
-        Set<String> locked = csv(settings.getAppPreference(self, SETTING_LOCKED));
-        Set<String> unlocked = csv(settings.getAppPreference(self, SETTING_UNLOCKED));
+    /** Lifts everything but the fixed rules' restrictions for 15 minutes of running time, or until a restart. */
+    public static synchronized void unlock(Mdm mdm) {
+        time(mdm).put(UNLOCKED_UNTIL, String.valueOf(mdm.clock.runningMs() + UNLOCK_MS));
+        MdmLog.write("temporary unlock");
+        TickReceiver.relockIn(mdm.context, (int) (UNLOCK_MS / 1000) + 5);
+        for (String r : PolicyLedger.get(mdm.context).get(PolicyLedger.RESTRICTIONS)) {
+            if (!FIXED.contains(r)) clearRestriction(mdm, r);
+        }
+        applyCached(mdm);
+    }
 
-        Set<String> hidden = csv(settings.getAppPreference(self, SETTING_HIDDEN));
-        hidden.addAll(locked);
-        // Preinstalled system apps marked "Remove" in the config can't be uninstalled by an app:
-        // hide them instead (gone for the user, can't run, re-applied every boot/sync)
-        Set<String> removedSystemApps = systemAppsMarkedRemove(context, settings.getConfig());
-        hidden.addAll(removedSystemApps);
-        hidden.removeAll(unlocked);
+    public static synchronized void endUnlock(Mdm mdm) {
+        time(mdm).put(UNLOCKED_UNTIL, null);
+        applyCached(mdm);
+    }
+
+    public static void endUnlockIfOver(Mdm mdm) {
+        if (time(mdm).get(UNLOCKED_UNTIL) != null && unlockedMs(mdm) == 0) endUnlock(mdm);
+    }
+
+    public static long unlockedMs(Mdm mdm) {
+        return Math.max(0, time(mdm).getLong(UNLOCKED_UNTIL, 0) - mdm.clock.runningMs());
+    }
+
+    private static Prefs time(Mdm mdm) {
+        return new Prefs(mdm.context, "mdm_time");
+    }
+
+    // ------------------------------------------------------------------ fixed rules
+
+    private static void protectSelf(Mdm mdm) {
+        String self = mdm.context.getPackageName();
+        attempt("protect self", () -> mdm.dpm.setUninstallBlocked(mdm.admin, self, true));
+        if (Build.VERSION.SDK_INT >= 30) {
+            attempt("no force stop", () ->
+                    mdm.dpm.setUserControlDisabledPackages(mdm.admin, Collections.singletonList(self)));
+        }
+        grantOwnPermissions(mdm);
+    }
+
+    /** The permissions this app declares; the owner of the phone grants them to itself. */
+    public static void grantOwnPermissions(Mdm mdm) {
+        List<String> wanted = new ArrayList<>(Arrays.asList(Manifest.permission.READ_PHONE_STATE,
+                Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION));
+        if (Build.VERSION.SDK_INT >= 29) wanted.add(Manifest.permission.ACCESS_BACKGROUND_LOCATION);
+        if (Build.VERSION.SDK_INT <= 29) {
+            wanted.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+            wanted.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        }
+        if (Build.VERSION.SDK_INT >= 31) wanted.add(Manifest.permission.BLUETOOTH_CONNECT);
+        if (Build.VERSION.SDK_INT >= 33) wanted.add(Manifest.permission.POST_NOTIFICATIONS);
+        for (String p : wanted) {
+            if (mdm.context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED) continue;
+            attempt("grant", () -> mdm.dpm.setPermissionGrantState(mdm.admin, mdm.context.getPackageName(), p,
+                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED));
+        }
+    }
+
+    // ------------------------------------------------------------------ restrictions
+
+    private static void applyRestrictions(Mdm mdm, PolicyLedger ledger, Set<String> wanted,
+                                          List<Rules.Problem> problems) {
+        Set<String> all = new LinkedHashSet<>(FIXED);
+        all.addAll(wanted);
+        Set<String> gone = new LinkedHashSet<>(ledger.get(PolicyLedger.RESTRICTIONS));
+        gone.removeAll(all);
+        // Recorded first: if this stops halfway, the next run still knows what to put back
+        ledger.add(PolicyLedger.RESTRICTIONS, all);
+        addRestrictions(mdm, all, problems);
+        for (String r : gone) {
+            if (clearRestriction(mdm, r)) ledger.remove(PolicyLedger.RESTRICTIONS, Collections.singleton(r));
+        }
+    }
+
+    private static void addRestrictions(Mdm mdm, Collection<String> wanted, List<Rules.Problem> problems) {
+        boolean unlocked = unlockedMs(mdm) > 0;
+        for (String r : wanted) {
+            if (!FIXED.contains(r) && (unlocked || (installWindows > 0 && INSTALL.contains(r)))) continue;
+            if (isRestricted(mdm, r)) continue;
+            attempt("restriction " + r, () -> mdm.dpm.addUserRestriction(mdm.admin, r));
+            if (!isRestricted(mdm, r)) problems.add(new Rules.Problem("restriction:" + r, "not_supported"));
+        }
+    }
+
+    private static boolean isRestricted(Mdm mdm, String restriction) {
+        return mdm.dpm.getUserRestrictions(mdm.admin).getBoolean(restriction);
+    }
+
+    private static boolean clearRestriction(Mdm mdm, String restriction) {
+        return attempt("clear " + restriction, () -> mdm.dpm.clearUserRestriction(mdm.admin, restriction));
+    }
+
+    // ------------------------------------------------------------------ apps: hidden, suspended, protected
+
+    private static void applyPackages(Mdm mdm, PolicyLedger ledger, Rules rules, List<Rules.Problem> problems) {
+        PackageManager pm = mdm.context.getPackageManager();
+        String self = mdm.context.getPackageName();
+
+        Set<String> hidden = new LinkedHashSet<>(rules.hidden);
+        for (Rules.App a : rules.apps) {
+            // Preinstalled apps can't be removed by an app: hidden instead
+            PackageInfo info = a.remove ? AppRemover.installed(pm, a.packageName) : null;
+            if (info != null && AppRemover.isPreinstalled(info)) hidden.add(a.packageName);
+        }
         hidden.remove(self);
-
-        Set<String> suspended = csv(settings.getAppPreference(self, SETTING_SUSPENDED));
-        suspended.addAll(locked);
-        suspended.removeAll(unlocked);
-        suspended.remove(self);
-
-        Set<String> protectedPkgs = csv(settings.getAppPreference(self, SETTING_PROTECTED));
-        protectedPkgs.remove(self);  // a Device Owner cannot be uninstalled anyway
-
-        DevicePolicyManager dpm = dpm(context);
-        ComponentName admin = LegacyUtils.getAdminComponentName(context);
-
-        // Hidden
-        Set<String> wasHidden = ledger.getSet(PolicyLedger.HIDDEN);
+        Set<String> nowHidden = new LinkedHashSet<>();
         for (String pkg : hidden) {
-            try {
-                if (dpm.setApplicationHidden(admin, pkg, true) || dpm.isApplicationHidden(admin, pkg)) {
-                    ledger.add(PolicyLedger.HIDDEN, pkg);
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "hide " + pkg + ": " + e.getMessage());
-            }
+            if (AppRemover.installed(pm, pkg) == null) continue;  // done when it appears, see CheckIn
+            attempt("hide " + pkg, () -> mdm.dpm.setApplicationHidden(mdm.admin, pkg, true));
+            if (mdm.dpm.isApplicationHidden(mdm.admin, pkg)) nowHidden.add(pkg);
+            else problems.add(new Rules.Problem("hidden:" + pkg, "failed"));
         }
-        for (String pkg : ledger.getSet(PolicyLedger.HIDDEN)) {
-            if (!hidden.contains(pkg)) {
-                try {
-                    dpm.setApplicationHidden(admin, pkg, false);
-                    ledger.remove(PolicyLedger.HIDDEN, pkg);
-                } catch (Exception e) {
-                    Log.w(TAG, "unhide " + pkg + ": " + e.getMessage());
-                }
+        ledger.add(PolicyLedger.HIDDEN, nowHidden);
+        for (String pkg : ledger.get(PolicyLedger.HIDDEN)) {
+            if (hidden.contains(pkg)) continue;
+            if (attempt("show " + pkg, () -> mdm.dpm.setApplicationHidden(mdm.admin, pkg, false))) {
+                ledger.remove(PolicyLedger.HIDDEN, Collections.singleton(pkg));
             }
         }
 
-        for (String pkg : removedSystemApps) {
-            try {
-                if (dpm.isApplicationHidden(admin, pkg) && !wasHidden.contains(pkg)) {
-                    RemoteLogger.log(context, Const.LOG_INFO, "System app " + pkg
-                            + " marked Remove: hidden and verified (system apps can only be removed via ADB pm uninstall --user 0)");
-                } else if (!dpm.isApplicationHidden(admin, pkg)) {
-                    RemoteLogger.log(context, Const.LOG_ERROR, "System app " + pkg + " marked Remove: hiding FAILED");
-                }
-            } catch (Exception ignored) {
-            }
-        }
+        Set<String> suspended = new LinkedHashSet<>(rules.suspendedPackages);
+        if (rules.lockSettings && unlockedMs(mdm) == 0) suspended.addAll(settingsApps(pm));
+        suspended.removeAll(hidden);
+        suspended.remove(self);
+        suspend(mdm, ledger, suspended, problems);
 
-        // Suspended (API 24+)
-        if (!suspended.isEmpty()) {
-            try {
-                String[] failed = dpm.setPackagesSuspended(admin, suspended.toArray(new String[0]), true);
-                Set<String> failedSet = new HashSet<>(Arrays.asList(failed));
-                for (String pkg : suspended) {
-                    if (!failedSet.contains(pkg)) ledger.add(PolicyLedger.SUSPENDED, pkg);
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "suspend: " + e.getMessage());
+        Set<String> blocked = new LinkedHashSet<>(rules.protectedPackages);
+        blocked.add(self);
+        for (String pkg : blocked) {
+            if (attempt("protect " + pkg, () -> mdm.dpm.setUninstallBlocked(mdm.admin, pkg, true))) {
+                ledger.add(PolicyLedger.UNINSTALL_BLOCKED, Collections.singleton(pkg));
+            } else {
+                problems.add(new Rules.Problem("protected:" + pkg, "failed"));
             }
         }
-        Set<String> toUnsuspend = new HashSet<>();
-        for (String pkg : ledger.getSet(PolicyLedger.SUSPENDED)) {
-            if (!suspended.contains(pkg)) toUnsuspend.add(pkg);
-        }
-        if (!toUnsuspend.isEmpty()) {
-            try {
-                dpm.setPackagesSuspended(admin, toUnsuspend.toArray(new String[0]), false);
-                for (String pkg : toUnsuspend) ledger.remove(PolicyLedger.SUSPENDED, pkg);
-            } catch (Exception e) {
-                Log.w(TAG, "unsuspend: " + e.getMessage());
-            }
-        }
-
-        // Uninstall blocked
-        for (String pkg : protectedPkgs) {
-            try {
-                dpm.setUninstallBlocked(admin, pkg, true);
-                ledger.add(PolicyLedger.UNINSTALL_BLOCKED, pkg);
-            } catch (Exception e) {
-                Log.w(TAG, "block uninstall " + pkg + ": " + e.getMessage());
-            }
-        }
-        for (String pkg : ledger.getSet(PolicyLedger.UNINSTALL_BLOCKED)) {
-            if (!protectedPkgs.contains(pkg)) {
-                try {
-                    dpm.setUninstallBlocked(admin, pkg, false);
-                    ledger.remove(PolicyLedger.UNINSTALL_BLOCKED, pkg);
-                } catch (Exception e) {
-                    Log.w(TAG, "unblock uninstall " + pkg + ": " + e.getMessage());
-                }
+        for (String pkg : ledger.get(PolicyLedger.UNINSTALL_BLOCKED)) {
+            if (blocked.contains(pkg)) continue;
+            if (attempt("unprotect " + pkg, () -> mdm.dpm.setUninstallBlocked(mdm.admin, pkg, false))) {
+                ledger.remove(PolicyLedger.UNINSTALL_BLOCKED, Collections.singleton(pkg));
             }
         }
     }
 
-    /** Config applications marked "Remove" that are preinstalled system apps still present for the user. */
-    private static Set<String> systemAppsMarkedRemove(Context context, ServerConfig config) {
-        Set<String> result = new LinkedHashSet<>();
-        if (config == null || config.getApplications() == null) return result;
-        android.content.pm.PackageManager pm = context.getPackageManager();
-        for (com.simfone.mdm.json.Application a : config.getApplications()) {
-            if (!a.isRemove() || a.getPkg() == null) continue;
-            if (a.getType() != null && !com.simfone.mdm.json.Application.TYPE_APP.equals(a.getType())) continue;
-            android.content.pm.PackageInfo info = com.simfone.mdm.util.AppRemover.installedInfo(pm, a.getPkg());
-            if (info != null && (info.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) {
-                result.add(a.getPkg());
-            }
+    private static void suspend(Mdm mdm, PolicyLedger ledger, Set<String> wanted, List<Rules.Problem> problems) {
+        PackageManager pm = mdm.context.getPackageManager();
+        Set<String> here = new LinkedHashSet<>();
+        for (String pkg : wanted) if (AppRemover.installed(pm, pkg) != null) here.add(pkg);
+        Set<String> failed = new HashSet<>(here);
+        if (!here.isEmpty()) {
+            attempt("suspend", () -> {
+                failed.clear();
+                failed.addAll(Arrays.asList(mdm.dpm.setPackagesSuspended(mdm.admin, here.toArray(new String[0]), true)));
+            });
         }
-        result.remove(context.getPackageName());
-        return result;
+        for (String pkg : failed) problems.add(new Rules.Problem("suspended:" + pkg, "failed"));
+        here.removeAll(failed);
+        ledger.add(PolicyLedger.SUSPENDED, here);
+        Set<String> gone = new LinkedHashSet<>(ledger.get(PolicyLedger.SUSPENDED));
+        gone.removeAll(wanted);
+        if (!gone.isEmpty() && attempt("resume", () ->
+                mdm.dpm.setPackagesSuspended(mdm.admin, gone.toArray(new String[0]), false))) {
+            ledger.remove(PolicyLedger.SUSPENDED, gone);
+        }
     }
 
-    private static void applyAutoTime(Context context, PolicyLedger ledger) {
-        String v = SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), SETTING_AUTO_TIME);
-        boolean required = v == null || !"false".equalsIgnoreCase(v.trim());
+    /** Whatever opens as "Settings" on this phone. */
+    private static Set<String> settingsApps(PackageManager pm) {
+        Set<String> out = new LinkedHashSet<>();
+        for (ResolveInfo r : pm.queryIntentActivities(new Intent(Settings.ACTION_SETTINGS), 0)) {
+            if (r.activityInfo != null) out.add(r.activityInfo.packageName);
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ other settings
+
+    private static void applySettings(Mdm mdm, Rules r, List<Rules.Problem> problems) {
+        DevicePolicyManager dpm = mdm.dpm;
+        setting("block_status_bar", problems, () -> {
+            if (!dpm.setStatusBarDisabled(mdm.admin, r.blockStatusBar)) throw new IllegalStateException();
+        });
+        setting("disable_screenshots", problems, () -> dpm.setScreenCaptureDisabled(mdm.admin, r.disableScreenshots));
+        setting("auto_time", problems, () -> dpm.setAutoTimeRequired(mdm.admin, r.autoTime));
+        setting("system_update", problems, () -> dpm.setSystemUpdatePolicy(mdm.admin,
+                r.updateType == 1 ? SystemUpdatePolicy.createAutomaticInstallPolicy()
+                        : r.updateType == 2 ? SystemUpdatePolicy.createWindowedInstallPolicy(r.updateFrom, r.updateTo)
+                        : r.updateType == 3 ? SystemUpdatePolicy.createPostponeInstallPolicy() : null));
+    }
+
+    private static void setting(String name, List<Rules.Problem> problems, Runnable r) {
+        if (!attempt(name, r)) problems.add(new Rules.Problem("setting:" + name, "failed"));
+    }
+
+    /** Wi-Fi, Bluetooth and GPS: the user can change these, so they are set again at every check-in. */
+    @SuppressWarnings({"deprecation", "MissingPermission"})
+    private static void applySwitches(Mdm mdm, Rules r) {
+        if (r.wifi != null) attempt("wifi", () -> {
+            WifiManager wifi = mdm.context.getSystemService(WifiManager.class);
+            if (wifi != null && wifi.isWifiEnabled() != r.wifi) wifi.setWifiEnabled(r.wifi);
+        });
+        if (r.bluetooth != null) attempt("bluetooth", () -> {
+            BluetoothManager manager = mdm.context.getSystemService(BluetoothManager.class);
+            BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+            if (adapter == null || adapter.isEnabled() == r.bluetooth) return;
+            if (r.bluetooth) adapter.enable();
+            else adapter.disable();
+        });
+        if (r.gps != null && !LocationSwitch.isBorrowed(mdm)) attempt("gps", () -> {
+            LocationManager location = mdm.context.getSystemService(LocationManager.class);
+            if (location != null && location.isProviderEnabled(LocationManager.GPS_PROVIDER) != r.gps) {
+                LocationSwitch.set(mdm, r.gps);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ without readable rules
+
+    private static void reassertLedger(Mdm mdm) {
+        PolicyLedger ledger = PolicyLedger.get(mdm.context);
+        protectSelf(mdm);
+        Set<String> restrictions = new LinkedHashSet<>(FIXED);
+        restrictions.addAll(ledger.get(PolicyLedger.RESTRICTIONS));
+        ledger.add(PolicyLedger.RESTRICTIONS, FIXED);
+        addRestrictions(mdm, restrictions, new ArrayList<>());
+        for (String pkg : ledger.get(PolicyLedger.HIDDEN)) {
+            attempt("hide " + pkg, () -> mdm.dpm.setApplicationHidden(mdm.admin, pkg, true));
+        }
+        String[] suspended = ledger.get(PolicyLedger.SUSPENDED).toArray(new String[0]);
+        if (suspended.length > 0) {
+            attempt("suspend", () -> mdm.dpm.setPackagesSuspended(mdm.admin, suspended, true));
+        }
+        for (String pkg : ledger.get(PolicyLedger.UNINSTALL_BLOCKED)) {
+            attempt("protect " + pkg, () -> mdm.dpm.setUninstallBlocked(mdm.admin, pkg, true));
+        }
+    }
+
+    /** One rule that can't be applied must not stop the others. */
+    static boolean attempt(String what, Runnable r) {
         try {
-            dpm(context).setAutoTimeRequired(LegacyUtils.getAdminComponentName(context), required);
-            ledger.setFlag(PolicyLedger.FLAG_AUTO_TIME_REQUIRED, required);
-        } catch (Exception e) {
-            Log.w(TAG, "setAutoTimeRequired: " + e.getMessage());
+            r.run();
+            return true;
+        } catch (RuntimeException | LinkageError e) {
+            MdmLog.write(what, e);
+            return false;
         }
-    }
-
-    /**
-     * Shows or hides the "SimFone Setup" app-drawer icon. Setting settings_icon = "hide" hides it;
-     * anything else (or no setting) shows it. The dialer code works either way.
-     */
-    private static void applySetupIcon(Context context) {
-        String v = SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), SETTING_SETUP_ICON);
-        boolean show = v == null || !"hide".equalsIgnoreCase(v.trim());
-        try {
-            context.getPackageManager().setComponentEnabledSetting(
-                    new ComponentName(context, "com.simfone.mdm.ui.SetupIcon"),
-                    show ? android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                         : android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    android.content.pm.PackageManager.DONT_KILL_APP);
-        } catch (Exception e) {
-            Log.w(TAG, "setup icon: " + e.getMessage());
-        }
-    }
-
-    /** Without a config we never relax anything: just re-assert what was recorded. */
-    private static void reassertLedger(Context context, PolicyLedger ledger) {
-        DevicePolicyManager dpm = dpm(context);
-        ComponentName admin = LegacyUtils.getAdminComponentName(context);
-        boolean skipInstall = installWindowOpen(context);
-        if (temporaryUnlockRemainingMs(context) == 0) {
-            Set<String> restrictions = new LinkedHashSet<>(BASELINE_RESTRICTIONS);
-            restrictions.addAll(ledger.getSet(PolicyLedger.RESTRICTIONS));
-            for (String r : restrictions) {
-                if (skipInstall && INSTALL_RESTRICTIONS.contains(r)) continue;
-                try {
-                    dpm.addUserRestriction(admin, r);
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        for (String pkg : ledger.getSet(PolicyLedger.HIDDEN)) {
-            try {
-                dpm.setApplicationHidden(admin, pkg, true);
-            } catch (Exception ignored) {
-            }
-        }
-        Set<String> suspended = ledger.getSet(PolicyLedger.SUSPENDED);
-        if (!suspended.isEmpty()) {
-            try {
-                dpm.setPackagesSuspended(admin, suspended.toArray(new String[0]), true);
-            } catch (Exception ignored) {
-            }
-        }
-        for (String pkg : ledger.getSet(PolicyLedger.UNINSTALL_BLOCKED)) {
-            try {
-                dpm.setUninstallBlocked(admin, pkg, true);
-            } catch (Exception ignored) {
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Helpers
-    // ---------------------------------------------------------------------------------------
-
-    public static Set<String> csv(String value) {
-        Set<String> result = new LinkedHashSet<>();
-        if (value == null || value.isEmpty()) return result;
-        for (String s : value.split("[,;\\s]+")) {
-            String t = s.trim();
-            if (!t.isEmpty()) result.add(t);
-        }
-        return result;
-    }
-
-    static DevicePolicyManager dpm(Context context) {
-        return (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
-    }
-
-    static boolean isDeviceOwner(Context context) {
-        DevicePolicyManager dpm = dpm(context);
-        return dpm != null && dpm.isDeviceOwnerApp(context.getPackageName());
-    }
-
-    private static SharedPreferences state(Context context) {
-        Context c = context.getApplicationContext();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            c = c.createDeviceProtectedStorageContext();
-        }
-        return c.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE);
     }
 }

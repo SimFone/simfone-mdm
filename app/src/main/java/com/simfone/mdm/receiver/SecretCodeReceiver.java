@@ -9,19 +9,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-import com.simfone.mdm.ui.SettingsActivity;
+import com.simfone.mdm.ui.StatusActivity;
 
-/**
- * Opens the hidden settings when the dialer broadcasts android.provider.Telephony.SECRET_CODE
- * for *#*#7463#*#* (the host is set in the manifest). The dialer (KyCall or the stock dialer)
- * must send this broadcast. Fallback over ADB:
- *   adb shell am start -n com.simfone.mdm/.ui.SettingsActivity
- */
-public class SecretCodeReceiver extends BroadcastReceiver {
+/** Opens the status screen for *#*#7463#*#*. It gives no rights: loosening anything needs a code. */
+public final class SecretCodeReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        Intent i = new Intent(context, SettingsActivity.class);
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-        context.startActivity(i);
+        context.startActivity(new Intent(context, StatusActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 }

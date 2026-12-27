@@ -1,6 +1,5 @@
 /*
  * SimFone MDM
- * Based on Headwind MDM (https://h-mdm.com), Copyright (C) 2019 Headwind Solutions LLC.
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -9,26 +8,34 @@ package com.simfone.mdm.receiver;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.util.Log;
 
-import com.simfone.mdm.Const;
-import com.simfone.mdm.core.AgentController;
+import com.simfone.mdm.Mdm;
 import com.simfone.mdm.policy.PolicyEnforcer;
+import com.simfone.mdm.policy.ReleaseManager;
+import com.simfone.mdm.util.MdmLog;
 
-/**
- * Boot and self-update entry point. Re-applies the cached lockdown without network
- * (a reboot always ends temporary unlocks and install windows), then starts the agent.
- */
-public class BootReceiver extends BroadcastReceiver {
+/** After a start or an update of the app: rules back in force without the network, then a check-in. */
+public final class BootReceiver extends BroadcastReceiver {
+    /** Gives the phone time to find its network. */
+    private static final int FIRST_CHECK_IN_S = 60;
+
     @Override
     public void onReceive(Context context, Intent intent) {
         String action = intent.getAction();
-        Log.i(Const.LOG_TAG, "BootReceiver: " + action);
-        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
-            AgentController.start(context, "package replaced");
-            return;
-        }
-        PolicyEnforcer.resetTransientWindows(context);
-        AgentController.start(context, "boot");
+        boolean boot = Intent.ACTION_BOOT_COMPLETED.equals(action);
+        if (!boot && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
+        Mdm mdm = Mdm.get(context);
+        Background.run(this, "boot", () -> {
+            MdmLog.write(boot ? "phone started" : "app updated");
+            if (mdm.state.isReleased()) {
+                if (mdm.isOwner()) ReleaseManager.finish(mdm);  // was interrupted
+                return;
+            }
+            if (!mdm.isManaging()) return;
+            TickReceiver.checkInAfter(context, boot ? FIRST_CHECK_IN_S : 5);
+            mdm.clock.save();
+            if (boot) PolicyEnforcer.endUnlock(mdm);
+            else PolicyEnforcer.applyCached(mdm);
+        });
     }
 }

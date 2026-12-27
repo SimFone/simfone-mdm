@@ -1,89 +1,36 @@
-/*
- * Headwind MDM: Open Source Android MDM Software
- * https://h-mdm.com
- *
- * Copyright (C) 2019 Headwind Solutions LLC (http://h-sms.com)
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *      http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
+import com.android.build.api.artifact.SingleArtifact
+import groovy.json.JsonSlurper
+import groovy.xml.XmlSlurper
 
 apply plugin: 'com.android.application'
 
-repositories {
-    google()
-    mavenCentral()
-}
-
-// Optional release signing: put these in ~/.gradle/gradle.properties (never commit them)
+// Release signing (never commit these). They belong on the owner's own PC; CI builds an unsigned APK.
 //   SIMFONE_KEYSTORE=/path/to/simfone-release.jks
-//   SIMFONE_KEYSTORE_PASSWORD=...
-//   SIMFONE_KEY_ALIAS=simfone
-//   SIMFONE_KEY_PASSWORD=...
+//   SIMFONE_KEYSTORE_PASSWORD, SIMFONE_KEY_ALIAS, SIMFONE_KEY_PASSWORD
 def hasReleaseKey = project.hasProperty('SIMFONE_KEYSTORE')
 
+// Public halves of the owner's offline keys, made with mdm-installer's tools/mdm-keys. X.509, base64.
+def commandKey = project.findProperty('SIMFONE_COMMAND_PUBKEY') ?: ''
+def sealKey = project.findProperty('SIMFONE_SEAL_PUBKEY') ?: ''
+// The vectors' keys: their private halves are public, so they are for debug builds only
+def testKeys = new JsonSlurper().parse(file('src/test/resources/mdm-api-vectors.json')).public_keys
+
 android {
-    compileSdkVersion 34
+    namespace 'com.simfone.mdm'
+    compileSdk 34
+
     defaultConfig {
         applicationId "com.simfone.mdm"
-        // Android 7.0+. Jackson is pinned to 2.11.4 below, which is the last
-        // line that runs on API 24/25 (newer Jackson needs MethodHandles, API 26+).
-        minSdkVersion 24
-        targetSdkVersion 34
-        // RELEASES: bump versionCode on master and CI publishes GitHub release v<versionName>.
-        // versionCode must only ever grow, or Device Owner self-updates are refused.
-        // A versionName with "-" (e.g. 0.2.0-exp.1) is published as a pre-release.
-        versionCode 1000299
-        versionName "1.0.2"
-        buildFeatures {
-            aidl true
-            buildConfig = true
-        }
-        namespace 'com.simfone.mdm'
-        // Hidden settings code: *#*#7463#*#* (S-I-M-F)
-        manifestPlaceholders = [secretCode: "7463"]
+        minSdk 24
+        targetSdk 34
+        // versionCode must only ever grow: phones refuse an older or equal update.
+        versionCode 2000099
+        versionName "2.0.0"
+        testInstrumentationRunner 'com.simfone.mdm.CertificateTest'
+    }
 
-        // Default URL of the web panel (scheme + host!). Overridden by the QR code (com.hmdm.BASE_URL).
-        buildConfigField("String", "BASE_URL", "\"https://mdm.carpathianmdm.com\"")
-        // Secondary address of the web panel, called when the primary host is not available.
-        buildConfigField("String", "SECONDARY_BASE_URL", "\"https://mdm.carpathianmdm.com\"")
-        // Relative path of the web panel on the server. Keep it empty if installed in the root
-        buildConfigField("String", "SERVER_PROJECT", "\"\"")
-        // Headless: the device ID is never typed in. "serial", "imei" or "mac".
-        buildConfigField("String", "DEVICE_ID_CHOICE", "\"serial\"")
-        buildConfigField("String", "ENROLLMENT_CONFIG_KEY", "null")
-        buildConfigField("String", "ENROLLMENT_CUSTOMER", "null")
-        buildConfigField("String", "ENROLLMENT_GROUPS", "null")
-        // MQTT port for Push notifications
-        buildConfigField("Integer", "MQTT_PORT", "31000")
-        buildConfigField("Boolean", "SYSTEM_PRIVILEGES", "false")
-        buildConfigField("Boolean", "TRUST_ANY_CERTIFICATE", "false")
-        // Shared secret to sign server config requests and MQTT messages. MUST match the server.
-        // Override with -PSIMFONE_REQUEST_SIGNATURE=... (or gradle.properties) for release builds.
-        buildConfigField("String", "REQUEST_SIGNATURE", "\"" + (project.findProperty('SIMFONE_REQUEST_SIGNATURE') ?: "simfone-CHANGE-ME-req") + "\"")
-        // Check the server signature (protection against MITM)
-        buildConfigField("Boolean", "CHECK_SIGNATURE", "false")
-        // Foreground service for MQTT: prevents OS from killing MQTT service on weak devices
-        buildConfigField("Boolean", "MQTT_SERVICE_FOREGROUND", "true")
-        // API key for privileged hmdm-lib requests (launcher, KyCall, dpadsms). MUST match the companions.
-        buildConfigField("String", "LIBRARY_API_KEY", "\"" + (project.findProperty('SIMFONE_LIBRARY_API_KEY') ?: "simfone-CHANGE-ME-lib") + "\"")
-        // ECDSA P-256 public key (X.509 SubjectPublicKeyInfo, base64) that signs the fallback manifest.
-        buildConfigField("String", "FALLBACK_MANIFEST_PUBLIC_KEY", "\"" + (project.findProperty('SIMFONE_MANIFEST_PUBKEY') ?: "") + "\"")
-        // URL of the signed fallback manifest on a second provider (empty = disabled)
-        buildConfigField("String", "FALLBACK_MANIFEST_URL", "\"" + (project.findProperty('SIMFONE_MANIFEST_URL') ?: "") + "\"")
-        // GitHub repo the in-app MDM updater checks for new releases (SelfUpdater)
-        buildConfigField("String", "UPDATE_REPO", "\"UncleAndy123/simfone-mdm\"")
-        // Days the primary server must be unreachable (with working internet) before the manifest is checked
-        buildConfigField("Integer", "FALLBACK_MANIFEST_AFTER_DAYS", "3")
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {
@@ -99,72 +46,104 @@ android {
 
     buildTypes {
         release {
+            debuggable false
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            debuggable false
-            if (hasReleaseKey) {
-                signingConfig signingConfigs.release
-            }
+            if (hasReleaseKey) signingConfig signingConfigs.release
+            buildConfigField 'String', 'SERVER_URL', '"https://simfone.org"'
+            buildConfigField 'String', 'COMMAND_PUBLIC_KEY', "\"$commandKey\""
+            buildConfigField 'String', 'SEAL_PUBLIC_KEY', "\"$sealKey\""
         }
         debug {
-            minifyEnabled false
+            // tools/fake_server.py, reached with: adb reverse tcp:8300 tcp:8300
+            buildConfigField 'String', 'SERVER_URL', '"http://127.0.0.1:8300"'
+            buildConfigField 'String', 'COMMAND_PUBLIC_KEY', "\"${commandKey ?: testKeys.command}\""
+            buildConfigField 'String', 'SEAL_PUBLIC_KEY', "\"${sealKey ?: testKeys.seal}\""
         }
     }
 
+    // -PcertificateTest runs androidTest on the release's network rules, signed with the debug key (see README)
+    if (project.hasProperty('certificateTest')) {
+        testBuildType 'release'
+        buildTypes.release.signingConfig signingConfigs.debug
+    }
+
     compileOptions {
-        coreLibraryDesugaringEnabled true
         sourceCompatibility JavaVersion.VERSION_11
         targetCompatibility JavaVersion.VERSION_11
     }
 
     lint {
-        abortOnError false
-        checkReleaseBuilds false
-    }
-
-    packagingOptions {
-        resources {
-            excludes += ['META-INF/DEPENDENCIES*', 'META-INF/LICENSE*', 'META-INF/NOTICE*',
-                         'META-INF/notice.txt', 'META-INF/license.txt', 'META-INF/dependencies.txt',
-                         'META-INF/LGPL2.1', 'META-INF/*.kotlin_module', 'META-INF/versions/**']
-        }
-    }
-
-    // Jackson 2.12+ uses java.lang.invoke APIs that crash on Android 7 (API 24/25).
-    configurations.all {
-        resolutionStrategy {
-            force 'com.fasterxml.jackson.core:jackson-databind:2.11.4'
-            force 'com.fasterxml.jackson.core:jackson-core:2.11.4'
-            force 'com.fasterxml.jackson.core:jackson-annotations:2.11.4'
-        }
+        abortOnError true
+        checkReleaseBuilds true
     }
 }
 
 dependencies {
-    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
-
-    implementation 'androidx.appcompat:appcompat:1.6.1'
-    implementation 'androidx.recyclerview:recyclerview:1.3.2'
-    implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.1.0'
-
-    // MQTT messaging
-    implementation 'org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.0'
-
-    // Retrofit
-    implementation 'com.squareup.retrofit2:retrofit:2.11.0'
-    implementation 'com.squareup.retrofit2:converter-jackson:2.11.0'
-
-    // Jackson (pinned, see above)
-    implementation 'com.fasterxml.jackson.core:jackson-core:2.11.4'
-    implementation 'com.fasterxml.jackson.core:jackson-annotations:2.11.4'
-    implementation 'com.fasterxml.jackson.core:jackson-databind:2.11.4'
-
-    // Worker
-    implementation 'androidx.work:work-runtime:2.9.1'
-
-    implementation 'commons-io:commons-io:2.0.1'
-
     testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.json:json:20231013'
+    testImplementation 'org.json:json:20231013'  // the real one instead of Android's empty stub
+}
+
+/** Fails a release that would trust more than Let's Encrypt, speak plain HTTP or obey the test keys. */
+abstract class CheckReleaseConfig extends DefaultTask {
+    @InputFile abstract RegularFileProperty getManifest()
+    @InputFiles abstract ConfigurableFileCollection getNetworkConfigs()
+    @Input abstract Property<String> getServerUrl()
+    @Input abstract MapProperty<String, String> getOwnerKeys()
+    @Input abstract SetProperty<String> getTestKeys()
+
+    @TaskAction
+    void check() {
+        def problems = []
+        def app = new XmlSlurper(false, false).parse(manifest.get().asFile).application
+        if (app.@'android:debuggable'.text() == 'true') problems << 'the app is debuggable'
+        if (app.@'android:testOnly'.text() == 'true') problems << 'the app is testOnly'
+        if (app.@'android:usesCleartextTraffic'.text() != 'false') problems << 'usesCleartextTraffic is not false'
+        if (app.@'android:networkSecurityConfig'.text() != '@xml/network_security_config') {
+            problems << 'the manifest names another network security config'
+        }
+        if (networkConfigs.files.size() != 1) problems << "expected one network_security_config.xml, found ${networkConfigs.files}"
+        networkConfigs.files.each { file ->
+            def config = new XmlSlurper(false, false).parse(file)
+            def sources = config.depthFirst().findAll { it.name() == 'certificates' }.collect { it.@src.text() }
+            if (sources as Set != ['@raw/isrg_root_x1', '@raw/isrg_root_x2'] as Set) problems << "trusted certificates: $sources"
+            if (config.children().collect { it.name() } != ['base-config']) problems << 'only a base-config is allowed'
+            if (config.'base-config'.@cleartextTrafficPermitted.text() != 'false') problems << 'plain HTTP is allowed'
+            if (config.depthFirst().any { it.@overridePins.text() == 'true' }) problems << 'overridePins'
+        }
+        if (!(serverUrl.get() ==~ /https:\/\/[a-z0-9.-]+/) || serverUrl.get().contains('127.0.0.1')) {
+            problems << "server address ${serverUrl.get()}"
+        }
+        ownerKeys.get().each { name, key ->
+            if (!key) problems << "$name is not set"
+            else if (testKeys.get().contains(key)) problems << "$name is a test key"
+            else {
+                try {
+                    def ec = java.security.KeyFactory.getInstance('EC')
+                            .generatePublic(new java.security.spec.X509EncodedKeySpec(key.decodeBase64()))
+                    if (ec.params.order.bitLength() != 256) problems << "$name is not a P-256 key"
+                } catch (Exception e) {
+                    problems << "$name is not a public key"
+                }
+            }
+        }
+        if (ownerKeys.get().values().toSet().size() != ownerKeys.get().size()) problems << 'both owner keys are the same'
+        if (problems) throw new GradleException('Not a safe release:\n - ' + problems.join('\n - '))
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType('release')) { variant ->
+        def check = tasks.register('checkReleaseConfig', CheckReleaseConfig) {
+            manifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST.INSTANCE)
+            networkConfigs.from(fileTree('src') {
+                include 'main/res/xml*/network_security_config.xml', 'release/res/xml*/network_security_config.xml'
+            })
+            serverUrl = variant.buildConfigFields.getting('SERVER_URL').map { it.value.toString().replace('"', '') }
+            ownerKeys = [SIMFONE_COMMAND_PUBKEY: commandKey, SIMFONE_SEAL_PUBKEY: sealKey]
+            testKeys = testKeys.values() as Set
+        }
+        tasks.configureEach { if (it.name == 'packageRelease' || it.name == 'bundleRelease') it.dependsOn(check) }
+    }
 }
