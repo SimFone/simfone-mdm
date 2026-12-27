@@ -5,6 +5,8 @@
 
 package com.simfone.mdm.odoo;
 
+import com.simfone.mdm.policy.CorePackages;
+
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -62,11 +64,13 @@ public final class Rules {
     public Boolean bluetooth;
     public Boolean gps;
     public Boolean wifi;
+    /** Server time until which "no_debugging_features" is lifted; 0 for not at all. */
+    public long debuggingUntil;
     /** 0 phone default, 1 install at once, 2 within the window, 3 postpone */
     public int updateType;
     public int updateFrom;
     public int updateTo;
-    /** What the fixed rules took out: things this app never does to itself. */
+    /** What was left out: names this app can't read, and what it never does to itself or to Android's core. */
     public final List<Problem> refused = new ArrayList<>();
 
     public Rules() {
@@ -80,7 +84,9 @@ public final class Rules {
         if (!"active".equals(state) && !"suspended".equals(state)) throw new BadMessage("state");
         r.suspended = "suspended".equals(state);
         r.intentionalRelax = StrictJson.flag(o, "intentional_relax", false);
-        r.restrictions.addAll(StrictJson.texts(o, "restrictions", 200, Formats.RESTRICTION));
+        List<String> odd = new ArrayList<>();
+        r.restrictions.addAll(StrictJson.texts(o, "restrictions", 200, Formats.RESTRICTION, odd));
+        for (String name : odd) r.refused.add(new Problem(name, "bad_name"));
         r.readSettings(StrictJson.object(o, "settings"));
         r.readPackages(StrictJson.object(o, "packages"), self);
         r.readApps(StrictJson.objects(o, "apps", 200), self);
@@ -96,6 +102,7 @@ public final class Rules {
         bluetooth = StrictJson.flag(s, "bluetooth");
         gps = StrictJson.flag(s, "gps");
         wifi = StrictJson.flag(s, "wifi");
+        if (!s.isNull("debugging_until")) debuggingUntil = StrictJson.whole(s, "debugging_until", 0, 1L << 40);
         JSONObject update = StrictJson.object(s, "system_update");
         if (!update.has("type")) return;
         updateType = (int) StrictJson.whole(update, "type", 0, 3);
@@ -110,25 +117,40 @@ public final class Rules {
     }
 
     private void readPackages(JSONObject p, String self) throws BadMessage {
-        hidden.addAll(StrictJson.texts(p, "hidden", MAX_LIST, Formats.PACKAGE));
-        suspendedPackages.addAll(StrictJson.texts(p, "suspended", MAX_LIST, Formats.PACKAGE));
-        unlocked.addAll(StrictJson.texts(p, "unlocked", MAX_LIST, Formats.PACKAGE));
-        protectedPackages.addAll(StrictJson.texts(p, "protected", MAX_LIST, Formats.PACKAGE));
-        keepSelf(hidden, "hidden", self);
-        keepSelf(suspendedPackages, "suspended", self);
+        List<String> odd = new ArrayList<>();
+        hidden.addAll(StrictJson.texts(p, "hidden", MAX_LIST, Formats.PACKAGE, odd));
+        suspendedPackages.addAll(StrictJson.texts(p, "suspended", MAX_LIST, Formats.PACKAGE, odd));
+        unlocked.addAll(StrictJson.texts(p, "unlocked", MAX_LIST, Formats.PACKAGE, odd));
+        protectedPackages.addAll(StrictJson.texts(p, "protected", MAX_LIST, Formats.PACKAGE, odd));
+        for (String name : odd) refused.add(new Problem("app:" + name, "bad_name"));
+        keepCore(hidden, "hide_refused", self);
+        keepCore(suspendedPackages, "suspend_refused", self);
         hidden.removeAll(unlocked);
         suspendedPackages.removeAll(unlocked);
     }
 
-    private void keepSelf(Collection<String> list, String rule, String self) {
-        if (list.remove(self)) refused.add(new Problem(rule + ":" + self, "refused"));
+    private static boolean isCore(String pkg, String self) {
+        return pkg.equals(self) || CorePackages.ALL.contains(pkg);
+    }
+
+    private void keepCore(Collection<String> list, String error, String self) {
+        for (Iterator<String> i = list.iterator(); i.hasNext(); ) {
+            String pkg = i.next();
+            if (!isCore(pkg, self)) continue;
+            i.remove();
+            refused.add(new Problem("app:" + pkg, error));
+        }
     }
 
     private void readApps(List<JSONObject> list, String self) throws BadMessage {
         Set<String> seen = new LinkedHashSet<>();
         for (JSONObject o : list) {
             App a = new App();
-            a.packageName = StrictJson.text(o, "package", Formats.PACKAGE);
+            a.packageName = StrictJson.text(o, "package", 4096);
+            if (!Formats.PACKAGE.matcher(a.packageName).matches()) {
+                refused.add(new Problem("app:" + StrictJson.shorten(a.packageName), "bad_name"));
+                continue;
+            }
             String action = StrictJson.text(o, "action", 20);
             a.remove = "remove".equals(action);
             if (!a.remove && !"install".equals(action)) throw new BadMessage("action");
@@ -140,8 +162,11 @@ public final class Rules {
                 a.size = StrictJson.whole(o, "size", 1, MAX_APK);
                 a.url = StrictJson.text(o, "url", Formats.PATH);
             }
-            if (a.packageName.equals(self)) refused.add(new Problem("app:" + self, "refused"));
-            else apps.add(a);
+            if (a.remove ? isCore(a.packageName, self) : a.packageName.equals(self)) {
+                refused.add(new Problem("app:" + a.packageName, a.remove ? "remove_refused" : "refused"));
+            } else {
+                apps.add(a);
+            }
         }
     }
 
@@ -149,7 +174,10 @@ public final class Rules {
         if (all.length() > 200) throw new BadMessage("app_settings");
         for (Iterator<String> i = all.keys(); i.hasNext(); ) {
             String pkg = i.next();
-            if (!Formats.PACKAGE.matcher(pkg).matches()) throw new BadMessage("app_settings");
+            if (!Formats.PACKAGE.matcher(pkg).matches()) {
+                refused.add(new Problem("app:" + StrictJson.shorten(pkg), "bad_name"));
+                continue;
+            }
             JSONObject values = StrictJson.object(all, pkg);
             if (values.length() > 200) throw new BadMessage("app_settings");
             Map<String, String> settings = new LinkedHashMap<>();

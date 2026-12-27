@@ -52,6 +52,7 @@ public class RulesTest {
         assertFalse(r.suspended || r.intentionalRelax || r.lockSettings || r.blockStatusBar || r.disableScreenshots);
         assertTrue(r.autoTime);
         assertNull(r.wifi);
+        assertEquals(0, r.debuggingUntil);
         assertEquals(0, r.updateType);
     }
 
@@ -88,18 +89,15 @@ public class RulesTest {
         refused(base().put("state", "off"));
         refused(base().put("version", 5));
         refused(base().put("restrictions", "no_sms"));
-        refused(base().put("restrictions", new JSONArray().put(1)));
-        refused(base().put("restrictions", new JSONArray().put("sms")));
         refused(base().put("settings", new JSONObject().put("wifi", "yes")));
-        refused(base().put("packages", new JSONObject().put("hidden", new JSONArray().put("bad name"))));
         refused(base().put("app_settings", new JSONObject().put("com.a.b", new JSONObject().put("k", 5))));
-        refused(base().put("app_settings", new JSONObject().put("bad", new JSONObject())));
         refused(base().put("intentional_relax", 1));
+        refused(base().put("settings", new JSONObject().put("debugging_until", "soon")));
     }
 
     @Test
     public void wrongApps() throws Exception {
-        for (JSONObject bad : new JSONObject[]{install("bad"), install("com.a.b").put("action", "run"),
+        for (JSONObject bad : new JSONObject[]{install("com.a.b").put("action", "run"),
                 install("com.a.b").put("url", "https://evil.org/a.apk"), install("com.a.b").put("sha256", HASH.toUpperCase()),
                 install("com.a.b").put("cert_sha256", JSONObject.NULL), install("com.a.b").put("size", 0),
                 install("com.a.b").put("size", Rules.MAX_APK + 1), install("com.a.b").put("version_code", "12")}) {

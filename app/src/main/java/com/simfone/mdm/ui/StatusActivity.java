@@ -7,6 +7,7 @@ package com.simfone.mdm.ui;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.text.format.DateUtils;
 import android.view.KeyEvent;
 import android.view.View;
@@ -179,7 +180,13 @@ public final class StatusActivity extends Activity {
     }
 
     private void sync() {
-        new Thread(() -> CheckIn.run(mdm), "sync").start();
+        new Thread(() -> {
+            try {
+                CheckIn.run(mdm);
+            } catch (RuntimeException e) {
+                MdmLog.write("sync", e);
+            }
+        }, "sync").start();
         text.setText(R.string.status_syncing);
     }
 
@@ -262,7 +269,14 @@ public final class StatusActivity extends Activity {
     private void askRelease() {
         Runnable release = () -> work(() -> ReleaseManager.release(mdm, "on the phone"));
         page(R.string.action_release, R.string.soft_ok, release, R.string.soft_cancel, this::showStatus);
-        text.setText(R.string.confirm_release);
+        String question = getString(R.string.confirm_release);
+        List<String> off = ReleaseManager.turnedOffApps(this);
+        if (!off.isEmpty()) {
+            boolean more = off.size() > MAX_PROBLEMS;
+            question += "\n\n" + getString(R.string.release_turned_off,
+                    TextUtils.join(", ", more ? off.subList(0, MAX_PROBLEMS) : off) + (more ? "…" : ""));
+        }
+        text.setText(question);
         item(R.string.action_cancel, this::showStatus).requestFocus();
         item(R.string.action_release, release);
     }

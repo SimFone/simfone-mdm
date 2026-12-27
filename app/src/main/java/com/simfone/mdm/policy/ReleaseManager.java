@@ -42,15 +42,50 @@ public final class ReleaseManager {
     private ReleaseManager() {
     }
 
-    public static synchronized void release(Mdm mdm, String reason) {
-        MdmLog.write("release: " + reason);
-        // Stored first: after a crash halfway, boot doesn't put rules back but finishes the release
-        mdm.state.setReleased(true);
-        finish(mdm);
+    public static void release(Mdm mdm, String reason) {
+        // Nothing applies rules meanwhile, and whatever waited for this finds the phone released
+        synchronized (PolicyEnforcer.class) {
+            MdmLog.write("release: " + reason);
+            // Stored first: after a crash halfway, boot doesn't put rules back but finishes the release
+            if (!mdm.state.setReleased(true)) {
+                mdm.state.setReleased(false);  // what is in memory would count until the next start
+                MdmLog.write("release not stored, not done");
+                return;
+            }
+            finish(mdm);
+        }
     }
 
-    /** Can be repeated. */
-    public static synchronized void finish(Mdm mdm) {
+    /** At a start: the phone or the app stopped during a release. */
+    public static void finishIfInterrupted(Mdm mdm) {
+        synchronized (PolicyEnforcer.class) {
+            if (mdm.state.isReleased() && (mdm.isOwner() || isAnythingLeft(mdm))) finish(mdm);
+        }
+    }
+
+    /** The phone was set up again: nothing of the time before the release may count. */
+    public static void startAfresh(Mdm mdm) {
+        synchronized (PolicyEnforcer.class) {
+            if (!mdm.state.isReleased()) return;
+            if (isAnythingLeft(mdm)) forget(mdm);
+            mdm.state.setReleased(false);
+        }
+    }
+
+    private static boolean isAnythingLeft(Mdm mdm) {
+        return mdm.state.isJoined() || PolicyEnforcer.hasApplied(mdm.context);
+    }
+
+    private static void forget(Mdm mdm) {
+        PhoneKeys.deleteAll();
+        mdm.debugging.set(0);
+        mdm.state.clear();
+        // Last: as long as it is there, a start finishes this
+        PolicyLedger.get(mdm.context).wipe();
+    }
+
+    /** Can be repeated. Only with the enforcer's lock. */
+    private static void finish(Mdm mdm) {
         TickReceiver.cancelAll(mdm.context);
         LocationSwitch.giveBack(mdm);
         if (mdm.isOwner()) {
@@ -63,9 +98,7 @@ public final class ReleaseManager {
         PolicyEnforcer.attempt("remove admin", () -> {
             if (mdm.dpm.isAdminActive(mdm.admin)) mdm.dpm.removeActiveAdmin(mdm.admin);
         });
-        PolicyLedger.get(mdm.context).wipe();
-        PhoneKeys.deleteAll();
-        mdm.state.clear();
+        forget(mdm);
         MdmLog.write("released");
         askToUninstall(mdm.context);
     }
@@ -127,6 +160,19 @@ public final class ReleaseManager {
         quietly(() -> {
             if (mdm.dpm.isUninstallBlocked(mdm.admin, pkg)) mdm.dpm.setUninstallBlocked(mdm.admin, pkg, false);
         });
+    }
+
+    /** Preinstalled apps that were turned off, by the App Toolbox or the user: an owner can't turn them on. */
+    public static List<String> turnedOffApps(Context context) {
+        PackageManager pm = context.getPackageManager();
+        List<String> out = new ArrayList<>();
+        for (ApplicationInfo a : pm.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)) {
+            if (a.enabled || (a.flags & ApplicationInfo.FLAG_SYSTEM) == 0) continue;
+            int how = pm.getApplicationEnabledSetting(a.packageName);
+            if (how == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                    || how == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) out.add(a.loadLabel(pm).toString());
+        }
+        return out;
     }
 
     /** Preinstalled apps the App Toolbox took away ("pm uninstall --user 0") come back. */

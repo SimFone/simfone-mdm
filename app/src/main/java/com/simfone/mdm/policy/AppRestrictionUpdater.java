@@ -44,7 +44,7 @@ final class AppRestrictionUpdater {
                 }
                 ledger.add(PolicyLedger.APP_SETTINGS, Collections.singleton(pkg));
             } catch (RuntimeException e) {
-                problems.add(new Rules.Problem("app_settings:" + pkg, "failed"));
+                problems.add(new Rules.Problem("app:" + pkg, "settings_failed"));
                 MdmLog.write("app settings " + pkg, e);
             }
         }
@@ -54,7 +54,7 @@ final class AppRestrictionUpdater {
                 mdm.dpm.setApplicationRestrictions(mdm.admin, pkg, new Bundle());
                 ledger.remove(PolicyLedger.APP_SETTINGS, Collections.singleton(pkg));
             } catch (RuntimeException e) {
-                problems.add(new Rules.Problem("app_settings:" + pkg, "not_removed"));
+                problems.add(new Rules.Problem("app:" + pkg, "settings_not_removed"));
             }
         }
     }

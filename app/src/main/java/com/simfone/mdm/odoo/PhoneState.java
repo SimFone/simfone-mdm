@@ -25,7 +25,8 @@ import java.util.Map;
 
 /** What the phone remembers about itself and its server. No tokens or codes. */
 public final class PhoneState {
-    private static final int MAX_RULES = 256 * 1024;
+    /** Twice what a server's answer may be: written again, "/" becomes "\\/". */
+    private static final int MAX_RULES = 2 * Http.MAX_JSON;
 
     private final KeyValue store;
     private final SecureFile rulesFile;
@@ -128,7 +129,7 @@ public final class PhoneState {
         Map<String, String> m = new HashMap<>();
         for (String k : new String[]{"device_id", "number", "slot", "server", "join_error", "pending_code",
                 "pending_sealed", "rules_applied", "apps_hash", "server_problem", "failures", "last_ok",
-                "rule_problems", "app_problems", "location_before", "refused_rules"}) {
+                "rule_problems", "app_problems", "location_before", "refused_rules", "wifi_problem", "updating", "updating_to"}) {
             m.put(k, null);
         }
         store.put(m);
@@ -190,6 +191,8 @@ public final class PhoneState {
     }
 
     synchronized boolean keepRules(JSONObject raw, Rules rules) {
+        // Until these are fully applied, no version is; also when this stops halfway
+        if (!store.put("rules_applied", null)) return false;
         if (!rulesFile.write(raw.toString().getBytes(StandardCharsets.UTF_8))) return false;
         cached = rules;
         return true;
@@ -222,10 +225,16 @@ public final class PhoneState {
         store.put("app_problems", write(problems));
     }
 
+    /** Why Wi-Fi is still on although the rules want it off, or null. */
+    public void setWifiProblem(String code) {
+        if (!java.util.Objects.equals(code, store.get("wifi_problem"))) store.put("wifi_problem", code);
+    }
+
     /** Everything that could not be applied, at most 100. */
     public List<Rules.Problem> problems() {
         List<Rules.Problem> all = new ArrayList<>();
         if (refusedRules() != null) all.add(new Rules.Problem("rules", refusedRules()));
+        if (store.get("wifi_problem") != null) all.add(new Rules.Problem("wifi", store.get("wifi_problem")));
         read("rule_problems", all);
         read("app_problems", all);
         return all.size() > 100 ? all.subList(0, 100) : all;

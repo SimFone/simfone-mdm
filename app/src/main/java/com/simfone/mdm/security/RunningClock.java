@@ -19,18 +19,14 @@ import java.util.Map;
  * {@link #serverTime} is the latest server time heard, moved forward by the running time.
  */
 public final class RunningClock {
-    /** The phone's own counters. */
+    /** The phone's own counter. */
     public interface Ticks {
         /** Milliseconds since the phone started. */
         long sinceBoot();
-
-        /** Goes up by one at every start. */
-        int bootCount();
     }
 
     private static final String TOTAL = "run_total";
     private static final String AT = "run_at";
-    private static final String BOOT = "run_boot";
     private static final String SERVER = "server_time";
     private static final String SERVER_AT = "server_time_at";
 
@@ -45,8 +41,9 @@ public final class RunningClock {
     public synchronized long runningMs() {
         long now = ticks.sinceBoot();
         long at = store.getLong(AT, 0);
-        boolean sameBoot = store.getLong(BOOT, -1) == ticks.bootCount() && now >= at;
-        return store.getLong(TOTAL, 0) + (sameBoot ? now - at : now);
+        // A restart shows only while the phone has been on for less than at the last save. Android's boot counter
+        // would show every one, but it can be set over USB, and then the same minutes would count again and again.
+        return store.getLong(TOTAL, 0) + (now >= at ? now - at : now);
     }
 
     /** Call often (every check-in): after a restart, counting goes on from the last save. */
@@ -58,7 +55,6 @@ public final class RunningClock {
         Map<String, String> m = new HashMap<>();
         m.put(TOTAL, String.valueOf(total));
         m.put(AT, String.valueOf(ticks.sinceBoot()));
-        m.put(BOOT, String.valueOf(ticks.bootCount()));
         return m;
     }
 

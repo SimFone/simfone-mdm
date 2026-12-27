@@ -38,10 +38,12 @@ public final class LocationSwitch {
         }
     }
 
-    /** Switches GPS on for one request. What it was is stored first, so a crash can't leave it on. */
+    /** Switches GPS on for one request, and lifts "no_share_location". What it was is stored first, so a crash can't leave it on. */
     @SuppressWarnings("deprecation")
     public static boolean borrow(Mdm mdm) {
         inUse = true;
+        // Before the switch: with it in force, Android keeps location off
+        PolicyEnforcer.setLocating(mdm, true);
         int before = mode(mdm);
         if (before == Settings.Secure.LOCATION_MODE_HIGH_ACCURACY
                 || before == Settings.Secure.LOCATION_MODE_SENSORS_ONLY) return true;
@@ -61,9 +63,10 @@ public final class LocationSwitch {
     public static void giveBack(Mdm mdm) {
         inUse = false;
         String before = mdm.state.locationBefore();
-        if (before == null) return;
-        if (PolicyEnforcer.attempt("location restore", () -> set(mdm, Integer.parseInt(before)))) {
+        if (before != null
+                && PolicyEnforcer.attempt("location restore", () -> set(mdm, Integer.parseInt(before)))) {
             mdm.state.setLocationBefore(null);
         }
+        PolicyEnforcer.setLocating(mdm, false);
     }
 }

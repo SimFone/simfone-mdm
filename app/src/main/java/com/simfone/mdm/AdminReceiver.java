@@ -9,6 +9,7 @@ import android.app.admin.DeviceAdminReceiver;
 import android.content.Context;
 import android.content.Intent;
 
+import com.simfone.mdm.policy.ReleaseManager;
 import com.simfone.mdm.util.MdmLog;
 
 /** Android's link to the device owner. The App Toolbox sets it with "dpm set-device-owner". */
@@ -18,6 +19,6 @@ public final class AdminReceiver extends DeviceAdminReceiver {
         Mdm mdm = Mdm.get(context);
         MdmLog.write("admin enabled, owner: " + mdm.isOwner());
         // Set up again after an earlier release
-        if (mdm.isOwner() && mdm.state.isReleased()) mdm.state.setReleased(false);
+        if (mdm.isOwner()) ReleaseManager.startAfresh(mdm);
     }
 }

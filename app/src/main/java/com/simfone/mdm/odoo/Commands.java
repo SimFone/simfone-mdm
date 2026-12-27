@@ -10,13 +10,14 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.os.Build;
 import android.os.Environment;
-import android.os.UserManager;
+import android.os.PowerManager;
 import android.telephony.TelephonyManager;
 
 import com.simfone.mdm.BuildConfig;
 import com.simfone.mdm.Mdm;
 import com.simfone.mdm.R;
 import com.simfone.mdm.policy.AppInstaller;
+import com.simfone.mdm.policy.PolicyEnforcer;
 import com.simfone.mdm.policy.ReleaseManager;
 import com.simfone.mdm.service.Notices;
 import com.simfone.mdm.service.WorkService;
@@ -42,8 +43,9 @@ import java.util.Set;
 final class Commands {
     private static final long MAX_FILE = 100L * 1024 * 1024;
     private static final long KEEP_FREE = 50L * 1024 * 1024;
-    /** A command valid for longer can't be a real one (Odoo's longest is a day). */
-    private static final long MAX_AHEAD_S = 400L * 86400;
+    /** Android erases the phone within seconds; still running after this, it didn't. */
+    private static final long WIPE_TAKES_MS = 60_000;
+    private static final long WIPE_REPORT_MS = 20_000;
 
     private static final class Command {
         String id;
@@ -81,6 +83,10 @@ final class Commands {
         return new Outcome(CommandStore.REFUSED, error);
     }
 
+    boolean isIdle() {
+        return active.isEmpty();
+    }
+
     // ------------------------------------------------------------------ taking in
 
     void receive(List<JSONObject> list) {
@@ -94,26 +100,36 @@ final class Commands {
                 MdmLog.write("command without a valid id");
                 continue;
             }
-            if (active.contains(c.id) || answerAgain(c.id)) continue;
+            if (active.contains(c.id)) continue;
+            c.type = o.optString("type");
+            try {
+                if (answerAgain(c.id)) continue;
+            } catch (IllegalStateException e) {
+                // Nothing may run twice, except erasing
+                MdmLog.write("commands", e);
+                if (!CommandStore.WIPE.equals(c.type)) continue;
+            }
             try {
                 c.type = StrictJson.text(o, "type", Formats.CODE);
                 c.expires = StrictJson.whole(o, "expires_at", 1, 1L << 40);
                 c.params = StrictJson.object(o, "params");
             } catch (BadMessage e) {
-                end(c.id, mdm.clock.serverTime(), refused("bad_command"));
+                end(c, mdm.clock.serverTime(), refused("bad_command"));
                 continue;
             }
             if (isExpired(c)) {
-                end(c.id, c.expires, new Outcome(CommandStore.EXPIRED, ""));
-            } else if (c.expires > mdm.clock.serverTime() + MAX_AHEAD_S) {
-                end(c.id, mdm.clock.serverTime(), refused("bad_command"));
+                end(c, c.expires, new Outcome(CommandStore.EXPIRED, ""));
+            } else if (CommandStore.isTooFar(c.type, c.expires, mdm.clock.serverTime())) {
+                end(c, mdm.clock.serverTime(), refused("bad_command"));
+            } else if (CommandStore.WIPE.equals(c.type)) {
+                startWipe(c);
             } else {
                 hand(c);
             }
         }
     }
 
-    /** Erasing can't wait for a download; a restart waits for everything else. */
+    /** Erasing first; a restart waits for everything else. */
     private static int order(JSONObject command) {
         String type = command.optString("type");
         return "wipe".equals(type) ? 0 : "reboot".equals(type) ? 2 : 1;
@@ -127,6 +143,10 @@ final class Commands {
     private boolean answerAgain(String id) {
         CommandStore.Entry e = mdm.commands.get(id);
         if (e == null) return false;
+        if (e.isUnfinishedWipe()) {
+            wipeAgain(e);
+            return true;
+        }
         if (CommandStore.STARTED.equals(e.status)) {
             // It was running when the app stopped, so nobody knows how far it got
             mdm.commands.finish(id, CommandStore.FAILED, "interrupted");
@@ -136,8 +156,13 @@ final class Commands {
         return true;
     }
 
-    private void end(String id, long expires, Outcome o) {
-        if (!mdm.commands.start(id, expires, mdm.clock.serverTime())) return;
+    /** For a command that doesn't run. */
+    private void end(Command c, long expires, Outcome o) {
+        boolean known = mdm.commands.start(c.id, c.type, expires, mdm.clock.serverTime()) || mdm.commands.get(c.id) != null;
+        if (known) report(c.id, o);
+    }
+
+    private void report(String id, Outcome o) {
         mdm.commands.finish(id, o.status, o.error);
         send(id, o.status, o.error, null);
     }
@@ -162,11 +187,11 @@ final class Commands {
     private void run(Command c) {
         if (!mdm.isManaging() || ("reboot".equals(c.type) && isInCall())) return;  // sent again later
         if (isExpired(c)) {
-            end(c.id, c.expires, new Outcome(CommandStore.EXPIRED, ""));
+            end(c, c.expires, new Outcome(CommandStore.EXPIRED, ""));
             return;
         }
         // Stored before anything happens. If that fails, the command does not run.
-        if (!mdm.commands.start(c.id, c.expires, mdm.clock.serverTime())) {
+        if (!mdm.commands.start(c.id, c.type, c.expires, mdm.clock.serverTime())) {
             MdmLog.write("command not stored, not run");
             return;
         }
@@ -190,15 +215,13 @@ final class Commands {
         }
         if (o == null) return;  // reported already
         MdmLog.write("command " + c.type + ": " + o.status + " " + o.error);
-        mdm.commands.finish(c.id, o.status, o.error);
-        send(c.id, o.status, o.error, null);
+        report(c.id, o);
     }
 
     private Outcome execute(Command c) throws BadMessage, ApiException, IOException, InterruptedException {
         switch (c.type) {
             case "location": return location(c);
             case "reboot": return reboot(c);
-            case "wipe": return wipe(c);
             case "push_file": return pushFile(c);
             case "fetch_file": return fetchFile(c);
             case "fetch_logs": return fetchLogs(c);
@@ -256,21 +279,83 @@ final class Commands {
         return null;
     }
 
-    private Outcome wipe(Command c) {
-        // A debug build must never erase somebody's real phone by mistake
-        if (BuildConfig.DEBUG && !isEmulator()) return refused("debug_build");
-        accept(c);
+    // ------------------------------------------------------------------ wipe
+
+    /** On a thread of its own: it waits for no download, and runs even if it can't be stored or reported. */
+    private void startWipe(Command c) {
+        if (!active.add(c.id)) return;
+        PowerManager.WakeLock awake = mdm.context.getSystemService(PowerManager.class)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "simfone:mdm-wipe");
+        awake.setReferenceCounted(false);
+        awake.acquire(3 * WIPE_TAKES_MS);
+        new Thread(() -> {
+            try {
+                wipe(c);
+            } catch (RuntimeException e) {
+                MdmLog.write("wipe", e);
+            } finally {
+                active.remove(c.id);
+                awake.release();
+            }
+        }, "wipe").start();
+    }
+
+    private void wipeAgain(CommandStore.Entry e) {
+        Command c = new Command();
+        c.id = e.id;
+        c.type = e.type;
+        c.expires = e.expires;
+        if (!isExpired(c)) startWipe(c);
+        else if (!active.contains(c.id)) report(c.id, new Outcome(CommandStore.EXPIRED, ""));
+    }
+
+    /** The app or the phone stopped during a wipe, and the phone is still here. */
+    void finishWipe() {
         try {
-            // The fixed rule would stop the reset on some Android versions
-            mdm.dpm.clearUserRestriction(mdm.admin, UserManager.DISALLOW_FACTORY_RESET);
+            for (CommandStore.Entry e : mdm.commands.unfinishedWipes()) wipeAgain(e);
+        } catch (IllegalStateException e) {
+            MdmLog.write("wipe", e);
+        }
+    }
+
+    private void wipe(Command c) {
+        if (!mdm.isManaging()) return;
+        // A debug build must never erase somebody's real phone by mistake
+        if (BuildConfig.DEBUG && !isEmulator()) {
+            end(c, c.expires, refused("debug_build"));
+            return;
+        }
+        MdmLog.write("command wipe");
+        try {
+            mdm.commands.start(c.id, c.type, c.expires, mdm.clock.serverTime());
+            mdm.commands.finish(c.id, CommandStore.ACCEPTED, "");
+        } catch (RuntimeException e) {
+            MdmLog.write("wipe not stored", e);
+        }
+        Thread report = new Thread(() -> {
+            try {
+                send(c.id, CommandStore.ACCEPTED, "", null);
+            } catch (RuntimeException e) {
+                MdmLog.write("wipe not reported", e);
+            }
+        }, "wipe report");
+        report.start();
+        try {
+            report.join(WIPE_REPORT_MS);
+            PolicyEnforcer.setWiping(mdm, true);
             if (Build.VERSION.SDK_INT >= 34) mdm.dpm.wipeDevice(DevicePolicyManager.WIPE_EXTERNAL_STORAGE);
             else mdm.dpm.wipeData(DevicePolicyManager.WIPE_EXTERNAL_STORAGE);
+            // When Android 7 doesn't do it, it says nothing
+            Thread.sleep(WIPE_TAKES_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (RuntimeException e) {
             MdmLog.write("wipe", e);
-            mdm.dpm.addUserRestriction(mdm.admin, UserManager.DISALLOW_FACTORY_RESET);
-            return failed("not_possible");
+        } finally {
+            PolicyEnforcer.setWiping(mdm, false);
         }
-        return null;
+        MdmLog.write("not erased");
+        report(c.id, failed("not_possible"));
     }
 
     private static boolean isEmulator() {
@@ -283,7 +368,7 @@ final class Commands {
     @SuppressWarnings("deprecation")
     private File folder() {
         if (Build.VERSION.SDK_INT >= 30) return mdm.context.getExternalFilesDir("SimFone");
-        com.simfone.mdm.policy.PolicyEnforcer.grantOwnPermissions(mdm);
+        PolicyEnforcer.grantOwnPermissions(mdm);
         boolean mounted = Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState());
         return mounted ? new File(Environment.getExternalStorageDirectory(), "SimFone") : null;
     }
@@ -419,8 +504,12 @@ final class Commands {
 
     /** Results that Odoo hasn't confirmed yet. */
     void sendWaiting() {
-        for (CommandStore.Entry e : mdm.commands.undelivered()) {
-            if (!active.contains(e.id) && !send(e.id, e.status, e.error, null)) return;
+        try {
+            for (CommandStore.Entry e : mdm.commands.undelivered()) {
+                if (!active.contains(e.id) && !send(e.id, e.status, e.error, null)) return;
+            }
+        } catch (IllegalStateException e) {
+            MdmLog.write("results", e);  // the check-in must go on
         }
     }
 

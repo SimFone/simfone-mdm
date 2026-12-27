@@ -21,7 +21,6 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.UserManager;
 import android.provider.Settings;
-import android.telecom.TelecomManager;
 
 import com.simfone.mdm.Mdm;
 import com.simfone.mdm.odoo.Rules;
@@ -38,6 +37,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
 /**
@@ -48,25 +48,33 @@ import java.util.function.IntSupplier;
  * {@link ConfigSanity} accepted, or by {@link ReleaseManager}. Without readable rules the ledger is re-applied.
  */
 public final class PolicyEnforcer {
-    /** Fixed: applied whatever Odoo sends, also during a temporary unlock. */
-    static final Set<String> FIXED = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
-            UserManager.DISALLOW_SAFE_BOOT, UserManager.DISALLOW_FACTORY_RESET)));
-
-    /** These also stop our own installs and removals, so they are lifted around them. */
-    private static final Set<String> INSTALL = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-            UserManager.DISALLOW_INSTALL_APPS, UserManager.DISALLOW_UNINSTALL_APPS)));
-
     private static final String UNLOCKED_UNTIL = "unlocked_until";
     private static final long UNLOCK_MS = 15 * 60_000;
     private static final int INSTALL_WINDOW_S = 20 * 60;
+    private static final int LOCATION_WINDOW_S = 10 * 60;
 
-    /** In memory on purpose: if the process dies during an install, the next start locks again. */
+    /** In memory on purpose: if the process dies meanwhile, the next start or alarm locks again. */
     private static int installWindows;
+    private static boolean locating;
+    private static boolean wiping;
 
     private PolicyEnforcer() {
     }
 
     // ------------------------------------------------------------------ entry points
+
+    /**
+     * Stores new rules and applies them, in one step: a release can't come in between.
+     *
+     * @param store does the storing; false when that failed
+     * @return false when nothing was stored or applied
+     */
+    public static synchronized boolean takeOver(Mdm mdm, Rules rules, BooleanSupplier store) {
+        if (!mdm.isManaging() || !store.getAsBoolean()) return false;
+        mdm.debugging.set(rules.debuggingUntil);
+        apply(mdm, rules);
+        return true;
+    }
 
     /** Applies {@code rules} and keeps the list of what didn't work for the status report. */
     public static synchronized void apply(Mdm mdm, Rules rules) {
@@ -95,10 +103,10 @@ public final class PolicyEnforcer {
         }
     }
 
-    /** The cheap part, at every check-in: restrictions that are missing, and the on/off switches. */
+    /** The cheap part, at every check-in: restrictions that are missing or lifted, and the on/off switches. */
     public static synchronized void refresh(Mdm mdm) {
         if (!mdm.isManaging()) return;
-        addRestrictions(mdm, PolicyLedger.get(mdm.context).get(PolicyLedger.RESTRICTIONS), new ArrayList<>());
+        syncRestrictions(mdm);
         Rules rules = mdm.state.rules();
         if (rules != null) applySwitches(mdm, rules);
     }
@@ -113,7 +121,7 @@ public final class PolicyEnforcer {
         PolicyLedger ledger = PolicyLedger.get(mdm.context);
         Rules r = new Rules();
         r.restrictions.addAll(ledger.get(PolicyLedger.RESTRICTIONS));
-        r.restrictions.removeAll(FIXED);
+        r.restrictions.removeAll(Lifts.FIXED);
         r.hidden.addAll(ledger.get(PolicyLedger.HIDDEN));
         r.suspendedPackages.addAll(ledger.get(PolicyLedger.SUSPENDED));
         return r;
@@ -124,30 +132,43 @@ public final class PolicyEnforcer {
     static int whileInstallsAllowed(Mdm mdm, IntSupplier work) {
         synchronized (PolicyEnforcer.class) {
             installWindows++;
-            for (String r : INSTALL) clearRestriction(mdm, r);
+            // First, in case this process dies meanwhile
+            TickReceiver.lockAgainIn(mdm.context, TickReceiver.INSTALL_OVER, INSTALL_WINDOW_S);
+            syncRestrictions(mdm);
         }
-        // In case this process dies meanwhile
-        TickReceiver.relockIn(mdm.context, INSTALL_WINDOW_S);
         try {
             return work.getAsInt();
         } finally {
             synchronized (PolicyEnforcer.class) {
                 installWindows--;
-                addRestrictions(mdm, PolicyLedger.get(mdm.context).get(PolicyLedger.RESTRICTIONS), new ArrayList<>());
+                syncRestrictions(mdm);
             }
         }
     }
 
+    // ------------------------------------------------------------------ location, wipe
+
+    /** "no_share_location" would keep a "location" command from finding anything. */
+    static synchronized void setLocating(Mdm mdm, boolean on) {
+        if (!on && !locating) return;  // after a crash, refresh() puts it back
+        if (on) TickReceiver.lockAgainIn(mdm.context, TickReceiver.LOCATION_OVER, LOCATION_WINDOW_S);
+        locating = on;
+        syncRestrictions(mdm);
+    }
+
+    /** The fixed rule against a factory reset stops our own on some Android versions, on 7 without a word. */
+    public static synchronized void setWiping(Mdm mdm, boolean on) {
+        wiping = on;
+        syncRestrictions(mdm);
+    }
+
     // ------------------------------------------------------------------ temporary unlock (offline code)
 
-    /** Lifts everything but the fixed rules' restrictions for 15 minutes of running time, or until a restart. */
+    /** Lifts what {@link Lifts} allows for 15 minutes of running time, or until a restart. */
     public static synchronized void unlock(Mdm mdm) {
         time(mdm).put(UNLOCKED_UNTIL, String.valueOf(mdm.clock.runningMs() + UNLOCK_MS));
         MdmLog.write("temporary unlock");
-        TickReceiver.relockIn(mdm.context, (int) (UNLOCK_MS / 1000) + 5);
-        for (String r : PolicyLedger.get(mdm.context).get(PolicyLedger.RESTRICTIONS)) {
-            if (!FIXED.contains(r)) clearRestriction(mdm, r);
-        }
+        TickReceiver.lockAgainIn(mdm.context, TickReceiver.UNLOCK_OVER, (int) (UNLOCK_MS / 1000) + 5);
         applyCached(mdm);
     }
 
@@ -169,15 +190,6 @@ public final class PolicyEnforcer {
     }
 
     // ------------------------------------------------------------------ fixed rules
-
-    /** Apps that are never hidden, suspended or removed: this one, and the dialer, so that calls keep working. */
-    static Set<String> untouchable(Mdm mdm) {
-        Set<String> out = new LinkedHashSet<>(Collections.singleton(mdm.context.getPackageName()));
-        TelecomManager telecom = mdm.context.getSystemService(TelecomManager.class);
-        String dialer = telecom == null ? null : telecom.getDefaultDialerPackage();
-        if (dialer != null) out.add(dialer);
-        return out;
-    }
 
     private static void protectSelf(Mdm mdm) {
         String self = mdm.context.getPackageName();
@@ -211,25 +223,45 @@ public final class PolicyEnforcer {
 
     private static void applyRestrictions(Mdm mdm, PolicyLedger ledger, Set<String> wanted,
                                           List<Rules.Problem> problems) {
-        Set<String> all = new LinkedHashSet<>(FIXED);
+        Set<String> all = new LinkedHashSet<>(Lifts.FIXED);
         all.addAll(wanted);
         Set<String> gone = new LinkedHashSet<>(ledger.get(PolicyLedger.RESTRICTIONS));
         gone.removeAll(all);
         // Recorded first: if this stops halfway, the next run still knows what to put back
         ledger.add(PolicyLedger.RESTRICTIONS, all);
-        addRestrictions(mdm, all, problems);
+        syncRestrictions(mdm, all, problems);
         for (String r : gone) {
             if (clearRestriction(mdm, r)) ledger.remove(PolicyLedger.RESTRICTIONS, Collections.singleton(r));
         }
     }
 
-    private static void addRestrictions(Mdm mdm, Collection<String> wanted, List<Rules.Problem> problems) {
-        boolean unlocked = unlockedMs(mdm) > 0;
+    private static void syncRestrictions(Mdm mdm) {
+        Set<String> all = new LinkedHashSet<>(PolicyLedger.get(mdm.context).get(PolicyLedger.RESTRICTIONS));
+        syncRestrictions(mdm, all, new ArrayList<>());
+    }
+
+    /** Sets what is missing and clears what is lifted for the moment. */
+    private static void syncRestrictions(Mdm mdm, Collection<String> wanted, List<Rules.Problem> problems) {
+        if (!mdm.isOwner() || mdm.state.isReleased()) return;
+        Lifts lifts = new Lifts();
+        long debuggingMs = mdm.debugging.leftMs();
+        lifts.unlocked = unlockedMs(mdm) > 0;
+        lifts.debugging = debuggingMs > 0;
+        lifts.installing = installWindows > 0;
+        lifts.locating = locating;
+        lifts.wiping = wiping;
+        // Planned first, and again after every restart
+        if (lifts.debugging) {
+            TickReceiver.lockAgainIn(mdm.context, TickReceiver.DEBUGGING_OVER, (int) (debuggingMs / 1000) + 5);
+        }
         for (String r : wanted) {
-            if (!FIXED.contains(r) && (unlocked || (installWindows > 0 && INSTALL.contains(r)))) continue;
-            if (isRestricted(mdm, r)) continue;
-            attempt("restriction " + r, () -> mdm.dpm.addUserRestriction(mdm.admin, r));
-            if (!isRestricted(mdm, r)) problems.add(new Rules.Problem("restriction:" + r, "not_supported"));
+            boolean set = isRestricted(mdm, r);
+            if (lifts.cover(r)) {
+                if (set) clearRestriction(mdm, r);
+            } else if (!set) {
+                attempt("restriction " + r, () -> mdm.dpm.addUserRestriction(mdm.admin, r));
+                if (!isRestricted(mdm, r)) problems.add(new Rules.Problem(r, "not_supported"));
+            }
         }
     }
 
@@ -253,16 +285,18 @@ public final class PolicyEnforcer {
             PackageInfo info = a.remove ? AppRemover.installed(pm, a.packageName) : null;
             if (info != null && AppRemover.isPreinstalled(info)) hidden.add(a.packageName);
         }
-        Set<String> untouchable = untouchable(mdm);
+        Set<String> inUse = Untouchable.inUse(mdm);
+        Set<String> untouchable = new LinkedHashSet<>(inUse);
+        untouchable.addAll(CorePackages.ALL);
         for (String pkg : untouchable) {
-            if (hidden.remove(pkg)) problems.add(new Rules.Problem("hidden:" + pkg, "refused"));
+            if (hidden.remove(pkg)) problems.add(new Rules.Problem("app:" + pkg, "hide_refused"));
         }
         Set<String> nowHidden = new LinkedHashSet<>();
         for (String pkg : hidden) {
             if (AppRemover.installed(pm, pkg) == null) continue;  // done when it appears, see CheckIn
             attempt("hide " + pkg, () -> mdm.dpm.setApplicationHidden(mdm.admin, pkg, true));
             if (mdm.dpm.isApplicationHidden(mdm.admin, pkg)) nowHidden.add(pkg);
-            else problems.add(new Rules.Problem("hidden:" + pkg, "failed"));
+            else problems.add(new Rules.Problem("app:" + pkg, "hide_failed"));
         }
         ledger.add(PolicyLedger.HIDDEN, nowHidden);
         for (String pkg : ledger.get(PolicyLedger.HIDDEN)) {
@@ -273,11 +307,15 @@ public final class PolicyEnforcer {
         }
 
         Set<String> suspended = new LinkedHashSet<>(rules.suspendedPackages);
-        if (rules.lockSettings && unlockedMs(mdm) == 0) suspended.addAll(settingsApps(pm));
-        suspended.removeAll(hidden);
         for (String pkg : untouchable) {
-            if (suspended.remove(pkg)) problems.add(new Rules.Problem("suspended:" + pkg, "refused"));
+            if (suspended.remove(pkg)) problems.add(new Rules.Problem("app:" + pkg, "suspend_refused"));
         }
+        if (rules.lockSettings && unlockedMs(mdm) == 0) {
+            for (String pkg : settingsApps(pm)) {
+                if (!inUse.contains(pkg) && maySuspend(pkg)) suspended.add(pkg);
+            }
+        }
+        suspended.removeAll(hidden);
         suspend(mdm, ledger, suspended, problems);
 
         Set<String> blocked = new LinkedHashSet<>(rules.protectedPackages);
@@ -286,7 +324,7 @@ public final class PolicyEnforcer {
             if (attempt("protect " + pkg, () -> mdm.dpm.setUninstallBlocked(mdm.admin, pkg, true))) {
                 ledger.add(PolicyLedger.UNINSTALL_BLOCKED, Collections.singleton(pkg));
             } else {
-                problems.add(new Rules.Problem("protected:" + pkg, "failed"));
+                problems.add(new Rules.Problem("app:" + pkg, "protect_failed"));
             }
         }
         for (String pkg : ledger.get(PolicyLedger.UNINSTALL_BLOCKED)) {
@@ -308,7 +346,7 @@ public final class PolicyEnforcer {
                 failed.addAll(Arrays.asList(mdm.dpm.setPackagesSuspended(mdm.admin, here.toArray(new String[0]), true)));
             });
         }
-        for (String pkg : failed) problems.add(new Rules.Problem("suspended:" + pkg, "failed"));
+        for (String pkg : failed) problems.add(new Rules.Problem("app:" + pkg, "suspend_failed"));
         here.removeAll(failed);
         ledger.add(PolicyLedger.SUSPENDED, here);
         Set<String> gone = new LinkedHashSet<>(ledger.get(PolicyLedger.SUSPENDED));
@@ -317,6 +355,11 @@ public final class PolicyEnforcer {
                 mdm.dpm.setPackagesSuspended(mdm.admin, gone.toArray(new String[0]), false))) {
             ledger.remove(PolicyLedger.SUSPENDED, gone);
         }
+    }
+
+    /** Of Android's core only Settings, for "lock_settings". */
+    private static boolean maySuspend(String pkg) {
+        return CorePackages.SETTINGS.equals(pkg) || !CorePackages.ALL.contains(pkg);
     }
 
     /** Whatever opens as "Settings" on this phone. */
@@ -344,15 +387,19 @@ public final class PolicyEnforcer {
     }
 
     private static void setting(String name, List<Rules.Problem> problems, Runnable r) {
-        if (!attempt(name, r)) problems.add(new Rules.Problem("setting:" + name, "failed"));
+        if (!attempt(name, r)) problems.add(new Rules.Problem(name, "failed"));
     }
 
-    /** Wi-Fi, Bluetooth and GPS: the user can change these, so they are set again at every check-in. */
+    /**
+     * Wi-Fi, Bluetooth and GPS: the user can change these, so they are set again at every check-in, except while
+     * the phone is unlocked. Wi-Fi is only switched on here; off is {@link WifiOff}.
+     */
     @SuppressWarnings({"deprecation", "MissingPermission"})
     private static void applySwitches(Mdm mdm, Rules r) {
-        if (r.wifi != null) attempt("wifi", () -> {
+        if (unlockedMs(mdm) > 0) return;
+        if (Boolean.TRUE.equals(r.wifi)) attempt("wifi", () -> {
             WifiManager wifi = mdm.context.getSystemService(WifiManager.class);
-            if (wifi != null && wifi.isWifiEnabled() != r.wifi) wifi.setWifiEnabled(r.wifi);
+            if (wifi != null && !wifi.isWifiEnabled()) wifi.setWifiEnabled(true);
         });
         if (r.bluetooth != null) attempt("bluetooth", () -> {
             BluetoothManager manager = mdm.context.getSystemService(BluetoothManager.class);
@@ -374,17 +421,16 @@ public final class PolicyEnforcer {
     private static void reassertLedger(Mdm mdm) {
         PolicyLedger ledger = PolicyLedger.get(mdm.context);
         protectSelf(mdm);
-        Set<String> restrictions = new LinkedHashSet<>(FIXED);
-        restrictions.addAll(ledger.get(PolicyLedger.RESTRICTIONS));
-        ledger.add(PolicyLedger.RESTRICTIONS, FIXED);
-        addRestrictions(mdm, restrictions, new ArrayList<>());
-        Set<String> untouchable = untouchable(mdm);
+        ledger.add(PolicyLedger.RESTRICTIONS, Lifts.FIXED);
+        syncRestrictions(mdm);
+        Set<String> untouchable = Untouchable.all(mdm);
         for (String pkg : ledger.get(PolicyLedger.HIDDEN)) {
             if (untouchable.contains(pkg)) continue;
             attempt("hide " + pkg, () -> mdm.dpm.setApplicationHidden(mdm.admin, pkg, true));
         }
         Set<String> toSuspend = new LinkedHashSet<>(ledger.get(PolicyLedger.SUSPENDED));
-        toSuspend.removeAll(untouchable);
+        // Settings is only in there because of "lock_settings"
+        toSuspend.removeIf(pkg -> untouchable.contains(pkg) && !CorePackages.SETTINGS.equals(pkg));
         String[] suspended = toSuspend.toArray(new String[0]);
         if (suspended.length > 0) {
             attempt("suspend", () -> mdm.dpm.setPackagesSuspended(mdm.admin, suspended, true));

@@ -216,15 +216,21 @@ public final class StrictJson {
         return out;
     }
 
-    public static List<String> texts(JSONObject o, String key, int max, Pattern allowed) throws BadMessage {
+    /** @param odd gets the entries that aren't {@code allowed}, cut short; they are left out of the result */
+    public static List<String> texts(JSONObject o, String key, int max, Pattern allowed, List<String> odd)
+            throws BadMessage {
         List<String> out = new ArrayList<>();
         JSONArray a = array(o, key, max);
         for (int i = 0; i < a.length(); i++) {
             Object v = a.opt(i);
-            if (!(v instanceof String) || !allowed.matcher((String) v).matches()) throw new BadMessage(key);
-            out.add((String) v);
+            if (v instanceof String && allowed.matcher((String) v).matches()) out.add((String) v);
+            else odd.add(shorten(String.valueOf(v)));
         }
         return out;
+    }
+
+    static String shorten(String s) {
+        return s.length() > 80 ? s.substring(0, 80) : s;
     }
 
     private static JSONArray array(JSONObject o, String key, int max) throws BadMessage {

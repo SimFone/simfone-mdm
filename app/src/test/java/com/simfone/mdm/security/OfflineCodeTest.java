@@ -27,7 +27,6 @@ public class OfflineCodeTest {
     private static final long MINUTE = 60_000;
     private final MemoryStore store = new MemoryStore();
     private long now;
-    private int boots;
     private Mac mac;
     private OfflineCode codes;
 
@@ -46,11 +45,6 @@ public class OfflineCodeTest {
             @Override
             public long sinceBoot() {
                 return now;
-            }
-
-            @Override
-            public int bootCount() {
-                return boots;
             }
         });
         return new OfflineCode(store, clock, text -> mac.doFinal(text.getBytes(StandardCharsets.UTF_8)));
@@ -109,7 +103,6 @@ public class OfflineCodeTest {
     public void restartDoesNotShortenTheWait() {
         for (int i = 0; i < 5; i++) wrong();
         now = 0;
-        boots++;
         codes = restarted();
         assertTrue(codes.waitMs() >= 5 * MINUTE - 1);
         assertEquals(5, codes.failures());

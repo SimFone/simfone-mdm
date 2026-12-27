@@ -47,6 +47,7 @@
     <string name="code_wrong">Wrong code.</string>
     <string name="code_wait">Too many wrong codes. Try again in %1$d min. Keep the phone on: the wait stops while it is off.</string>
     <string name="confirm_release">Remove SimFone MDM? The rules end and this phone is no longer managed. Your apps and data stay.</string>
+    <string name="release_turned_off">Turned off by you or your administrator, and staying off: %1$s</string>
     <string name="working">Working…</string>
 
     <!-- Soft keys: 8 characters at most -->

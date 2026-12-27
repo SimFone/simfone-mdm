@@ -14,20 +14,12 @@ import org.junit.Test;
 public class RunningClockTest {
     private static final class Phone implements RunningClock.Ticks {
         long sinceBoot;
-        int boots = 1;
-
         @Override
         public long sinceBoot() {
             return sinceBoot;
         }
 
-        @Override
-        public int bootCount() {
-            return boots;
-        }
-
         void restart() {
-            boots++;
             sinceBoot = 0;
         }
     }
@@ -51,12 +43,24 @@ public class RunningClockTest {
     }
 
     @Test
-    public void noticesARestartWhenThePhoneHasBeenOnLonger() {
+    public void aRestartThatCannotBeSeenOnlyMakesItSlower() {
         phone.sinceBoot = 1000;
         clock.save();
         phone.restart();
         phone.sinceBoot = 9000;
-        assertEquals(10_000, clock.runningMs());
+        assertEquals(9000, clock.runningMs());
+    }
+
+    /** It used to go by Android's boot counter, and "settings put global boot_count" moved the time forward. */
+    @Test
+    public void savingOftenDoesNotMakeTimeFast() {
+        phone.sinceBoot = 2 * 86_400_000L;
+        clock.heard(1_800_000_000L);
+        for (int i = 0; i < 200; i++) {
+            phone.sinceBoot += 5000;
+            clock.save();
+        }
+        assertEquals(1_800_001_000L, clock.serverTime());
     }
 
     @Test

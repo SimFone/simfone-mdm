@@ -8,6 +8,7 @@ package com.simfone.mdm.odoo;
 import com.simfone.mdm.Mdm;
 import com.simfone.mdm.R;
 import com.simfone.mdm.policy.PolicyEnforcer;
+import com.simfone.mdm.policy.ReleaseManager;
 import com.simfone.mdm.security.PhoneKeys;
 import com.simfone.mdm.security.ReleaseSecret;
 import com.simfone.mdm.service.WorkService;
@@ -48,7 +49,7 @@ public final class Joiner {
         if (!mdm.isOwner()) return fail(mdm, "not_owner");
         if (code == null || !Formats.JOIN_CODE.matcher(code).matches()) return fail(mdm, "bad_code");
         joining = true;
-        mdm.state.setReleased(false);
+        ReleaseManager.startAfresh(mdm);
         mdm.state.setJoinError("interrupted");  // stays if the app is stopped meanwhile
         boolean started = WorkService.run(mdm.context, R.string.joining, false, () -> {
             boolean joined = false;

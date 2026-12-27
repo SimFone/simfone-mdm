@@ -26,7 +26,7 @@ public final class AppRemover {
     /** @return null when gone, or a preinstalled app that {@link PolicyEnforcer} hides; otherwise a short code */
     public static String remove(Mdm mdm, String pkg) {
         PackageManager pm = mdm.context.getPackageManager();
-        if (PolicyEnforcer.untouchable(mdm).contains(pkg)) return "refused";
+        if (Untouchable.all(mdm).contains(pkg)) return "refused";
         PackageInfo info = installed(pm, pkg);
         if (info == null) return forget(mdm, pkg);
         if (isFactoryApp(info)) return null;

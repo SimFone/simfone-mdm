@@ -40,7 +40,7 @@ final class SmsFilterManager {
         if (sms.isEmpty()) return out;
         String mode = sms.get(MODE);
         if (mode != null && !MODES.contains(mode.trim())) {
-            problems.add(new Rules.Problem("app_settings:" + MESSAGING_PACKAGE, "unknown_filter_mode"));
+            problems.add(new Rules.Problem("app:" + MESSAGING_PACKAGE, "unknown_filter_mode"));
             out.remove(MESSAGING_PACKAGE);
         } else {
             if (mode != null) sms.put(MODE, mode.trim());

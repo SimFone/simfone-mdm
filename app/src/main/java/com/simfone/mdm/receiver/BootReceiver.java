@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 
 import com.simfone.mdm.Mdm;
+import com.simfone.mdm.odoo.CheckIn;
 import com.simfone.mdm.policy.PolicyEnforcer;
 import com.simfone.mdm.policy.ReleaseManager;
 import com.simfone.mdm.util.MdmLog;
@@ -28,7 +29,7 @@ public final class BootReceiver extends BroadcastReceiver {
         Background.run(this, "boot", () -> {
             MdmLog.write(boot ? "phone started" : "app updated");
             if (mdm.state.isReleased()) {
-                if (mdm.isOwner()) ReleaseManager.finish(mdm);  // was interrupted
+                ReleaseManager.finishIfInterrupted(mdm);
                 return;
             }
             if (!mdm.isManaging()) return;
@@ -36,6 +37,7 @@ public final class BootReceiver extends BroadcastReceiver {
             mdm.clock.save();
             if (boot) PolicyEnforcer.endUnlock(mdm);
             else PolicyEnforcer.applyCached(mdm);
+            CheckIn.afterStart(mdm);
         });
     }
 }
