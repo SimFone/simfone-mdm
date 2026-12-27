@@ -13,6 +13,7 @@ Tests steer it with POST /test/<what> (JSON) and read GET /test/log:
     apk|file  {"path": "C:/x.apk", "tamper": false}  -> the entry for rules.apps or a push_file command
     command   {"type": "reboot", "params": {}, "expires_in": 600}
     signed    {"action": "release", "tamper": "", ...}  tamper: "", "payload", "sig"
+              "wipe" is refused unless the joined phone is an emulator
     code      {"challenge": "123456", "action": "release"}   answer to an offline code
     set       {"next": 300, "fail": 0, "bad_code": false, "raw": null}
 """
@@ -77,6 +78,11 @@ def make_rules(new):
             rules[key] = value
     text = json.dumps(rules, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return dict(rules, version=hashlib.sha256(text.encode()).hexdigest())
+
+
+def is_emulator(phone):
+    """This server must never erase somebody's phone. Real ones don't have these serial numbers and models."""
+    return bool(phone) and phone["serial"].upper().startswith("EMULATOR") and "SDK" in phone["model"].upper()
 
 
 def sign(payload, tamper):
@@ -187,7 +193,8 @@ class Handler(BaseHTTPRequestHandler):
             raise Error(400, "bad_request")
         if S["bad_code"]:
             raise Error(400, "bad_code")
-        S["phone"] = {"key": d["public_key"], "id": secrets.token_hex(16), "k": open_sealed(d["sealed_secret"])}
+        S["phone"] = {"key": d["public_key"], "id": secrets.token_hex(16), "k": open_sealed(d["sealed_secret"]),
+                      "serial": str(d["device"].get("serial")), "model": str(d["device"].get("model"))}
         S["tokens"].clear()
         S["commands"].clear()
         self.note("join", dict(d["device"], secret_bytes=len(S["phone"]["k"])))
@@ -253,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
             S["files"][path] = raw
             return entry
         if what in ("command", "signed"):
+            if d.get("type") == "wipe" and not is_emulator(S["phone"]):
+                raise Error(403, "wipe_only_on_an_emulator")
             if what == "signed":
                 now = int(time.time())
                 payload = {"v": 2, "targets": [S["phone"]["id"]], "not_before": now - 3600, "expires": now + 86400,
