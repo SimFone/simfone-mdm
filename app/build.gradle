@@ -108,7 +108,7 @@ abstract class CheckReleaseConfig extends DefaultTask {
         networkConfigs.files.each { file ->
             def config = new XmlSlurper(false, false).parse(file)
             def sources = config.depthFirst().findAll { it.name() == 'certificates' }.collect { it.@src.text() }
-            if (sources as Set != ['@raw/isrg_root_x1', '@raw/isrg_root_x2'] as Set) problems << "trusted certificates: $sources"
+            if (sources as Set != ['@raw/isrg_root_x1', '@raw/isrg_root_x2', '@raw/isrg_root_ye', '@raw/isrg_root_yr'] as Set) problems << "trusted certificates: $sources"
             if (config.children().collect { it.name() } != ['base-config']) problems << 'only a base-config is allowed'
             if (config.'base-config'.@cleartextTrafficPermitted.text() != 'false') problems << 'plain HTTP is allowed'
             if (config.depthFirst().any { it.@overridePins.text() == 'true' }) problems << 'overridePins'

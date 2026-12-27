@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Trust ISRG Root X1 and X2 (Let's Encrypt) only: no system or user certificates, no plain HTTP.
+<!-- Trust ISRG Root X1, X2, YE and YR (Let's Encrypt) only: no system or user certificates, no plain HTTP.
      It is the base rule, not one for simfone.org, so that a signed "server" command can move the phone to
      another Let's Encrypt host. The app never contacts any host but the configured server.
      checkReleaseConfig in app/build.gradle fails a release build when this is loosened. -->
@@ -8,6 +8,8 @@
         <trust-anchors>
             <certificates src="@raw/isrg_root_x1" />
             <certificates src="@raw/isrg_root_x2" />
+            <certificates src="@raw/isrg_root_ye" />
+            <certificates src="@raw/isrg_root_yr" />
         </trust-anchors>
     </base-config>
 </network-security-config>
