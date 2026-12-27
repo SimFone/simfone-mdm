@@ -158,6 +158,7 @@ public final class CheckIn {
             return false;
         }
         state.setRefusedRules(null);
+        if (!same) AppsPass.retryAll();
         PolicyEnforcer.apply(mdm, next);
         MdmLog.write("rules taken over");
         if (AppsPass.todo(mdm, next).isEmpty()) {
