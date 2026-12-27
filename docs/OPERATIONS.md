@@ -42,10 +42,20 @@ and any rule that couldn't be applied, and has **Sync now**. Seeing it gives no 
 It undoes every rule, brings back hidden and removed preinstalled apps, gives up Device Owner, deletes the phone's keys and
 asks the user to uninstall the app. No app or data is deleted. If the phone restarts halfway, it finishes on the next start.
 
-**Unlock for 15 min** lifts the rules for a moment, with a code of its own. A restart ends it. Safe mode and factory reset
-stay blocked meanwhile.
+**Preinstalled apps that the App Toolbox turned off** (`pm disable-user`) **stay off**: a Device Owner can't turn them on.
+The question before the release lists them. Turn them on in Settings, or over USB with `adb shell pm enable <package>`.
+
+**Unlock for 15 min** lifts the restrictions and frees Settings for a moment, with a code of its own. A restart ends it. Safe mode, factory
+reset, USB debugging and `no_control_apps` ("force stop") stay as the rules want them: with those, the user could stop the
+app for good. Hidden and suspended apps stay that way too.
 
 After 5 wrong codes there is a wait of 5 minutes, then 10, 20 … up to 24 hours. It only counts while the phone is on.
+
+## USB debugging for a change window
+
+When the rules forbid USB debugging, Odoo can allow it until a certain time (`debugging_until`). The phone counts at most
+24 hours from when it hears about it, and forbids debugging again by itself, also without a connection or after a restart.
+It doesn't turn debugging on: that is done in Developer options.
 
 ## What keeps the phone locked
 
@@ -53,9 +63,13 @@ After 5 wrong codes there is a wait of 5 minutes, then 10, 20 … up to 24 hours
 - They are applied again at every start and after every app update, from an encrypted copy on the phone.
 - An empty rule set, or one that drops half of the restrictions or apps at once, is refused and shown in Odoo, unless staff
   loosened the rules on purpose or service is resumed after a suspension.
-- **Fixed, whatever Odoo sends:** the app can't be uninstalled, safe mode and factory reset are blocked, and the app itself
-  and the current dialer are never hidden, suspended or removed.
-- A signed command can't be used twice, and expires by server time, not by the phone's clock.
+- **Fixed, whatever Odoo sends:** the app can't be uninstalled, safe mode and factory reset are blocked, and the app itself,
+  Android's core (`CorePackages`), the built-in and current dialer, the current home screen and the current keyboard are
+  never hidden, suspended or removed. Only `lock_settings` can suspend Settings.
+- A `location` command lifts `no_share_location` while it runs.
+- Rules that switch Wi-Fi off wait until a check-in worked and the phone also has a mobile (or other) connection.
+- A signed command can't be used twice, and expires by server time, not by the phone's clock. A server time later
+  than the end of the server's own certificate is refused.
 
 ## When something is wrong
 
@@ -63,7 +77,12 @@ After 5 wrong codes there is a wait of 5 minutes, then 10, 20 … up to 24 hours
 |---|---|
 | `rules: empty_rules`, `too_many_…` | The new rules were refused (see above); the old ones are in force |
 | `rules: bad_rules` | The rules don't follow the API |
-| `restriction:… not_supported` | This Android version doesn't have it |
+| `no_… not_supported` | This Android version doesn't have that restriction |
+| `… bad_name` | The phone can't read this name. It skipped it and applied the rest |
+| `app:… hide_refused`, `suspend_refused`, `remove_refused` | The phone needs this app (see above) |
+| `wifi no_other_network` | The rules want Wi-Fi off, but the phone has no other connection. Tried at every check-in |
+| Last check-in failed: `bad_time` | The server's clock is wrong, or it isn't our server any more |
+| Command `wipe` `failed not_possible` | Android didn't erase the phone within a minute. Factory reset is blocked again |
 | `app:… other_certificate` | The app on the phone or the file is signed with another key |
 | `app:… wrong_hash`, `wrong_size` | The download isn't the file Odoo promised |
 | `app:… network`, `no_space` | Tried again after 10 minutes, then 20, 40 … |
@@ -77,8 +96,9 @@ After 5 wrong codes there is a wait of 5 minutes, then 10, 20 … up to 24 hours
 Sign an `update_mdm` command with `tools/mdm-keys`. The phone checks the size, hash, package, version and signing key. The
 command's one-time number is only used up when the checked file is ready, so a broken download can be tried again.
 
+Android refuses a `testOnly` APK here, so a debug build must be made without that mark to test this.
+
 ## Certificates
 
-The app trusts only ISRG Root X1 and X2 (Let's Encrypt). **Before simfone.org gets a certificate from anywhere else, every
-phone needs an update first.** This includes Let's Encrypt's own newer roots (Root YE, Root YR): they work today because
-the server also sends the older root's signature for them. Add them to the app before that ends.
+The app trusts only Let's Encrypt's roots: ISRG Root X1, X2, YE and YR. **Before simfone.org gets a certificate from
+anywhere else, every phone needs an update first.**

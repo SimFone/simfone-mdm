@@ -30,7 +30,7 @@ A release needs the public halves of the owner's two offline keys (made with mdm
 ```
 
 `checkReleaseConfig` runs first and **fails the build** when the app would allow plain HTTP, other certificates than ISRG
-Root X1 and X2, debugging or a test server, or when a key is missing or one of the published test keys.
+Root X1, X2, YE and YR, debugging or a test server, or when a key is missing or one of the published test keys.
 
 The APK is signed when `SIMFONE_KEYSTORE`, `SIMFONE_KEYSTORE_PASSWORD`, `SIMFONE_KEY_ALIAS` and `SIMFONE_KEY_PASSWORD` are
 in `~/.gradle/gradle.properties` on the owner's PC, otherwise unsigned. GitHub Actions only tests and builds an unsigned
@@ -75,7 +75,9 @@ adb shell am instrument -w com.simfone.mdm.test/com.simfone.mdm.CertificateTest
 | `odoo/` | Server connection: `Http`, `Api` (sign-in), `Joiner`, `CheckIn`, `Commands`, `AppsPass` (installs) |
 | `odoo/StrictJson`, `Rules`, `SignedCommand`, `Seal` | Checking everything that arrives |
 | `odoo/CommandStore`, `Nonces` | So that nothing runs twice |
-| `policy/PolicyEnforcer` | Applies rules; the fixed rules are here |
+| `policy/PolicyEnforcer` | Applies rules |
+| `policy/Lifts`, `security/DebugWindow` | The fixed rules, and what is lifted for a while and by what |
+| `policy/CorePackages`, `Untouchable` | Apps that are never hidden, suspended or removed |
 | `policy/PolicyLedger` | What was applied, so it can be undone |
 | `policy/ConfigSanity` | Refuses a rule set that opens the phone by mistake |
 | `policy/ReleaseManager` | Hands the phone back |

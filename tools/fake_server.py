@@ -10,6 +10,7 @@ app/src/test/resources/mdm-api-vectors.json. Never use it, or those keys, for a 
 
 Tests steer it with POST /test/<what> (JSON) and read GET /test/log:
     rules     {"restrictions": [...], ...}   new rules; missing parts get defaults
+              settings.debugging_until is a time: now + seconds, at most a day
     apk|file  {"path": "C:/x.apk", "tamper": false}  -> the entry for rules.apps or a push_file command
     command   {"type": "reboot", "params": {}, "expires_in": 600}
     signed    {"action": "release", "tamper": "", ...}  tamper: "", "payload", "sig"
@@ -67,7 +68,7 @@ def open_sealed(sealed):
 def make_rules(new):
     rules = {"state": "active", "intentional_relax": False, "restrictions": [],
              "settings": {"lock_settings": False, "block_status_bar": False, "disable_screenshots": False,
-                          "bluetooth": None, "gps": None, "wifi": None, "auto_time": True,
+                          "bluetooth": None, "gps": None, "wifi": None, "auto_time": True, "debugging_until": None,
                           "system_update": {"type": 0, "from": "02:00", "to": "05:00"}},
              "packages": {"hidden": [], "suspended": [], "unlocked": [], "protected": []},
              "apps": [], "app_settings": {}}
