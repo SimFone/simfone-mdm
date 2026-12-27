@@ -28,9 +28,13 @@ import java.util.function.Supplier;
 
 /**
  * Apps that are never hidden, suspended or removed: this one, Android's core, and whatever this phone uses to call,
- * type and show its home screen. Where Android can't say which app that is, every app that could be it counts.
+ * type, show its home screen and receive emergency alerts. Where Android can't say which app that is, every app that could be it counts.
  */
 final class Untouchable {
+    /** Emergency alerts, before and since Android 11. Makers ship their own app for them (Kyocera does). */
+    private static final String[] ALERTS = {"android.provider.Telephony.SMS_EMERGENCY_CB_RECEIVED",
+            "android.provider.action.SMS_EMERGENCY_CB_RECEIVED"};
+
     private Untouchable() {
     }
 
@@ -80,6 +84,12 @@ final class Untouchable {
                 return null;
             });
         }
+        for (String alert : ALERTS) {
+            ask("emergency alerts", () -> {
+                addApps(out, pm.queryBroadcastReceivers(new Intent(alert), PackageManager.MATCH_UNINSTALLED_PACKAGES), true);
+                return null;
+            });
+        }
         out.removeAll(CorePackages.ALL);
         return out;
     }
@@ -87,14 +97,17 @@ final class Untouchable {
     /** Hidden apps too: a rule from before may have hidden the wrong one. */
     private static void addAll(Set<String> out, PackageManager pm, Intent intent, boolean builtInOnly) {
         ask("apps for " + intent.getAction(), () -> {
-            List<ResolveInfo> found = pm.queryIntentActivities(intent, PackageManager.MATCH_UNINSTALLED_PACKAGES);
-            for (ResolveInfo r : found) {
-                if (r.activityInfo == null) continue;
-                boolean builtIn = (r.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-                if (builtIn || !builtInOnly) out.add(r.activityInfo.packageName);
-            }
+            addApps(out, pm.queryIntentActivities(intent, PackageManager.MATCH_UNINSTALLED_PACKAGES), builtInOnly);
             return null;
         });
+    }
+
+    private static void addApps(Set<String> out, List<ResolveInfo> found, boolean builtInOnly) {
+        for (ResolveInfo r : found) {
+            if (r.activityInfo == null) continue;
+            boolean builtIn = (r.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+            if (builtIn || !builtInOnly) out.add(r.activityInfo.packageName);
+        }
     }
 
     /** @return null when Android doesn't know or the question fails */
