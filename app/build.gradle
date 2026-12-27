@@ -13,7 +13,7 @@ def hasReleaseKey = project.hasProperty('SIMFONE_KEYSTORE')
 def commandKey = project.findProperty('SIMFONE_COMMAND_PUBKEY') ?: ''
 def sealKey = project.findProperty('SIMFONE_SEAL_PUBKEY') ?: ''
 // The vectors' keys: their private halves are public, so they are for debug builds only
-def testKeys = new JsonSlurper().parse(file('src/test/resources/mdm-api-vectors.json')).public_keys
+def vectorKeys = new JsonSlurper().parse(file('src/test/resources/mdm-api-vectors.json')).public_keys
 
 android {
     namespace 'com.simfone.mdm'
@@ -58,8 +58,8 @@ android {
         debug {
             // tools/fake_server.py, reached with: adb reverse tcp:8300 tcp:8300
             buildConfigField 'String', 'SERVER_URL', '"http://127.0.0.1:8300"'
-            buildConfigField 'String', 'COMMAND_PUBLIC_KEY', "\"${commandKey ?: testKeys.command}\""
-            buildConfigField 'String', 'SEAL_PUBLIC_KEY', "\"${sealKey ?: testKeys.seal}\""
+            buildConfigField 'String', 'COMMAND_PUBLIC_KEY', "\"${commandKey ?: vectorKeys.command}\""
+            buildConfigField 'String', 'SEAL_PUBLIC_KEY', "\"${sealKey ?: vectorKeys.seal}\""
         }
     }
 
@@ -95,6 +95,7 @@ abstract class CheckReleaseConfig extends DefaultTask {
 
     @TaskAction
     void check() {
+        if (testKeys.get().isEmpty()) throw new GradleException('The test keys to compare with are missing')
         def problems = []
         def app = new XmlSlurper(false, false).parse(manifest.get().asFile).application
         if (app.@'android:debuggable'.text() == 'true') problems << 'the app is debuggable'
@@ -142,7 +143,7 @@ androidComponents {
             })
             serverUrl = variant.buildConfigFields.getting('SERVER_URL').map { it.value.toString().replace('"', '') }
             ownerKeys = [SIMFONE_COMMAND_PUBKEY: commandKey, SIMFONE_SEAL_PUBKEY: sealKey]
-            testKeys = testKeys.values() as Set
+            testKeys = vectorKeys.values() as Set
         }
         tasks.configureEach { if (it.name == 'packageRelease' || it.name == 'bundleRelease') it.dependsOn(check) }
     }
